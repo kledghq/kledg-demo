@@ -4,6 +4,33 @@ Toutes les évolutions notables de Kledg sont consignées ici. Le format suit [K
 
 ## [Non publié]
 
+### Ajouté
+
+- Stripe en un clic (#188) : sur une instance qui a son application Stripe (`STRIPE_APP_CLIENT_ID`, `STRIPE_APP_SECRET_KEY`), **Connecter Stripe** mène à une page de Stripe où l'on choisit son compte et accepte des accès en lecture seule, sans clé à copier. Les jetons sont chiffrés et renouvelés tout seuls, un à la fois. Une connexion se reconnecte avec le même compte Stripe, sans perdre ses comptes ni ses opérations. La clé restreinte reste proposée, et seule disponible sans application. La création de l'application (manifeste, vérification par Stripe) est décrite dans docs/connexions-bancaires.md.
+- Comptabilité analytique (#197) : des **axes** (Projet, Activité, Établissement...) et leurs **étiquettes**, à créer dans **Axes analytiques**. Sur la page d'une écriture, brouillon ou validée, les lignes de charges (classe 6) et de produits (classe 7) se répartissent entre les étiquettes de chaque axe, en pourcentage ou en montant. Les étiquettes vivent à côté des écritures : ni l'écriture, ni son empreinte, ni le FEC ne changent. Chaque changement est consigné avec les parts avant et après, et les étiquettes se figent à la clôture de l'exercice. Une contre-passation reprend les étiquettes en sens inverse. **Résultat analytique** donne, pour un axe, les produits, les charges et le résultat de chaque étiquette, avec ce qui n'a pas d'étiquette, si bien que le total est le résultat du compte de résultat ; export Excel. Aussi par les outils MCP `list_analytic_axes`, `get_entry_analytics`, `get_analytic_report`, `create_analytic_axis`, `create_analytic_tag`, `manage_analytic_axes` et `set_entry_analytics`. Migration de la base : tables des axes, des étiquettes et des parts. Détail technique et sources dans docs/analytique.md.
+
+## [0.11.1] - 2026-12-05
+
+### Corrigé
+
+- Factures Stripe et TVA étrangère (#190) : l'import lisait le taux de TVA d'une ligne à partir de ses montants. Une vente taxée à 20 % en Autriche ou en Bulgarie (le taux normal là-bas aussi) passait pour de la TVA française. Kledg lit désormais le taux que Stripe nomme sur la ligne, avec son pays : seule la TVA de France, Monaco, Guadeloupe, Martinique et La Réunion est reprise, à un taux français ; une facture taxée dans un autre pays (vente à distance déclarée au guichet unique OSS) est écartée avec la raison, à saisir dans Kledg. La clé restreinte Stripe doit aussi pouvoir lire les taux de taxe (Tax Rates).
+
+## [0.11.0] - 2026-12-05
+
+### Ajouté
+
+- Factures Stripe (#189) : dans **Factures de vente**, **Importer de Stripe** reprend les factures finalisées de Stripe (Billing, Invoicing) au registre des ventes, avec leurs lignes, leur TVA par taux et le numéro de Stripe, et leurs clients en tiers. Une facture déjà importée n'est pas recréée, et une facture dont le numéro existe déjà dans Kledg est écartée : pas de doublon avec les factures émises dans Kledg. Une fois la facture comptabilisée, chaque paiement Stripe qui l'a réglée est préparé en brouillon contre le compte client, à la place d'une vente en 706, et sa validation lettre la facture. La clé restreinte Stripe doit pouvoir lire les factures, les clients et les paiements. Aussi par l'outil MCP `import_stripe_invoices`. Migration de la base : origine Stripe des factures et des tiers.
+
+### Modifié
+
+- Trésorerie : le solde Stripe tenu en 517100 « Stripe » (PCG 517 « Autres organismes financiers ») compte désormais dans la trésorerie, avec les comptes 512 : tuile et graphique du tableau de bord, solde de départ de la prévision de trésorerie quand il vient de la comptabilité, vue groupe. Un solde Stripe en 467 reste une créance, hors trésorerie.
+
+## [0.10.1] - 2026-12-05
+
+### Corrigé
+
+- Adresse du siège, numéro de TVA et SIE de la société (#205) : une société créée avec le SIRET et l'adresse de son siège n'avait pas d'adresse du siège, et la liasse fiscale la demandait (« À remplir ») alors qu'elle figurait sur l'établissement principal. L'adresse de l'établissement principal est désormais l'adresse du siège dès la création, et elle suit le nouvel établissement principal quand l'ancien est supprimé. **Société**, **Informations** reçoit deux champs, le numéro de TVA intracommunautaire (vérifié : un numéro français porte la clé et le SIREN de la société) et le service des impôts des entreprises (SIE), et dit où saisir l'adresse du siège. Migration de la base : adresse du siège des sociétés existantes reprise de leur établissement principal.
+
 ## [0.10.0] - 2026-11-30
 
 ### Ajouté

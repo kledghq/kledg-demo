@@ -323,8 +323,8 @@ export function groupTreasuryChart(companyId: string, report: GroupTreasuryRepor
   return {
     view: 'chart',
     title: `Trésorerie du groupe ${report.holding.name}`,
-    subtitle: `Exercice ${report.fiscalYear.year}\u00a0: solde des comptes 512 des sociétés lues, en fin de mois`,
-    chart: { kind: 'area', x: 'month', series: [{ name: 'Trésorerie comptable (512)', color: 'treasury', points }] },
+    subtitle: `Exercice ${report.fiscalYear.year}\u00a0: solde des comptes 512 et 517 des sociétés lues, en fin de mois`,
+    chart: { kind: 'area', x: 'month', series: [{ name: 'Trésorerie comptable (512, 517)', color: 'treasury', points }] },
     summary: last
       ? `Trésorerie comptable du groupe par mois sur l'exercice ${report.fiscalYear.year}\u00a0: ${euroText(last.y)} à fin ${last.x}${lowest ? `, au plus bas ${euroText(lowest.y)} (${lowest.x})` : ''}.`
       : `Pas de trésorerie comptable sur l'exercice ${report.fiscalYear.year}.`,
@@ -645,7 +645,8 @@ function originFacts(invoice: InvoiceLike): Array<{ label: string; value: string
     ]
   }
   if (!invoice.source) return []
-  return [{ label: 'Origine', value: invoice.source === 'MANUAL' ? 'Saisie dans Kledg' : invoice.source }]
+  const SOURCE_LABELS: Record<string, string> = { MANUAL: 'Saisie dans Kledg', STRIPE: 'Importée de Stripe' }
+  return [{ label: 'Origine', value: SOURCE_LABELS[invoice.source] ?? invoice.source }]
 }
 
 export function invoiceDocument(companyId: string, invoice: InvoiceLike): DocumentView {

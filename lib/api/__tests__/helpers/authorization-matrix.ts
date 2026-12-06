@@ -19,6 +19,8 @@
 import { afterAll, beforeAll, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { prepareTestDatabase, testDatabaseAvailable } from '@/lib/__tests__/helpers/test-db'
+import { createStripeAppState } from '@/lib/banking/providers/stripe/app'
+import { getEncryptionKey } from '@/lib/crypto/encryption-key'
 
 /** The signed-in user the mocked session returns: every matrix file mocks @/lib/session with it. */
 export const session: { user: null | { id: string; email: string; name: string | null; role: string | null } } = { user: null }
@@ -264,6 +266,10 @@ export async function seedCompany(prefix: 'a' | 'b', name: string, slug: string,
   await prisma.integration.create({
     data: { id: `revolut${prefix}integration0`, companyId: company.id, provider: 'REVOLUT', type: 'BANKING', name: 'Revolut', credentials: {}, credentialsEncrypted: false },
   })
+  // A Stripe connection, so the Stripe invoices import gets past "not connected" (#189)
+  await prisma.integration.create({
+    data: { companyId: company.id, provider: 'STRIPE', type: 'BANKING', name: 'Stripe', credentials: { secretKey: 'rk_test_matrix0123456789' }, credentialsEncrypted: false },
+  })
   const template = await prisma.balanceSheetConfigTemplate.create({ data: { companyId: company.id, name: 'Modèle maison', reportVariant: 'simplified', configData: {} } })
   Object.assign(ids, { [`${prefix}BsLine`]: bsLine.id, [`${prefix}IsLine`]: isLine.id, [`${prefix}Connection`]: connection.id, [`${prefix}Template`]: template.id })
   const integration = await prisma.integration.create({
@@ -289,7 +295,12 @@ export async function seedCompany(prefix: 'a' | 'b', name: string, slug: string,
   const taxRegime = await prisma.taxRegimeHistory.create({
     data: { companyId: company.id, regimeType: 'vat', regime: 'normal', startDate: new Date('2026-01-01T00:00:00Z') },
   })
+  // An analytic axis with a tag (#197), unused so deleting either is allowed by role (not a 404)
+  const axis = await prisma.analyticAxis.create({ data: { companyId: company.id, name: 'Projet' } })
+  const tag = await prisma.analyticTag.create({ data: { companyId: company.id, axisId: axis.id, name: 'Chantier' } })
   Object.assign(ids, {
+    [`${prefix}Axis`]: axis.id,
+    [`${prefix}Tag`]: tag.id,
     [`${prefix}Establishment`]: establishment.id,
     [`${prefix}Address`]: address.id,
     [`${prefix}Shareholder`]: shareholder.id,
@@ -531,6 +542,7 @@ export const ROUTE_MODULES = {
   invoiceSettle: () => import('@/app/api/invoices/[id]/settle/route'),
   invoiceAttachment: () => import('@/app/api/invoices/[id]/attachment/route'),
   invoicesImportQonto: () => import('@/app/api/invoices/import-qonto/route'),
+  invoicesImportStripe: () => import('@/app/api/invoices/import-stripe/route'),
   invoicesImportEInvoice: () => import('@/app/api/invoices/import-e-invoice/route'),
   vatSettings: () => import('@/app/api/companies/[id]/vat-settings/route'),
   invoiceNumbering: () => import('@/app/api/companies/[id]/invoice-numbering/route'),
@@ -548,6 +560,13 @@ export const ROUTE_MODULES = {
   expenseRules: () => import('@/app/api/expense-category-rules/route'),
   expenseRule: () => import('@/app/api/expense-category-rules/[id]/route'),
   budgets: () => import('@/app/api/budgets/route'),
+  analyticAxes: () => import('@/app/api/analytics/axes/route'),
+  analyticAxis: () => import('@/app/api/analytics/axes/[id]/route'),
+  analyticAxisTags: () => import('@/app/api/analytics/axes/[id]/tags/route'),
+  analyticTag: () => import('@/app/api/analytics/tags/[id]/route'),
+  entryAnalytics: () => import('@/app/api/entries/[id]/analytics/route'),
+  analyticReport: () => import('@/app/api/reports/analytic/route'),
+  analyticExcel: () => import('@/app/api/reports/analytic/export-excel/route'),
   budget: () => import('@/app/api/budgets/[id]/route'),
   budgetLines: () => import('@/app/api/budgets/[id]/lines/route'),
   budgetReport: () => import('@/app/api/budgets/[id]/report/route'),
@@ -628,6 +647,9 @@ export const ROUTE_MODULES = {
   revolut: () => import('@/app/api/banking/revolut/route'),
   revolutAuthorize: () => import('@/app/api/banking/revolut/authorize/route'),
   revolutCallback: () => import('@/app/api/banking/revolut/callback/route'),
+  stripeApp: () => import('@/app/api/banking/stripe/app/route'),
+  stripeAppAuthorize: () => import('@/app/api/banking/stripe/authorize/route'),
+  stripeAppCallback: () => import('@/app/api/banking/stripe/callback/route'),
   balanceSheetCompare: () => import('@/app/api/companies/[id]/balance-sheet/compare/route'),
   balanceSheetHistory: () => import('@/app/api/companies/[id]/balance-sheet/config/history/route'),
   balanceSheetLine: () => import('@/app/api/companies/[id]/balance-sheet/config/line/route'),
@@ -804,6 +826,7 @@ export const WRITES: Call[] = [
   { label: 'delete depreciation record', route: 'depreciationRecord', method: 'DELETE', path: () => `/api/fixed-assets/${ids.aFixedAsset}/depreciation/${ids.aDepreciation}`, params: p({ id: () => ids.aFixedAsset, entryId: () => ids.aDepreciation }) },
   { label: 'book depreciation record', route: 'depreciationPost', method: 'POST', path: () => `/api/fixed-assets/${ids.aFixedAsset}/depreciation/${ids.aDepreciation}/post`, params: p({ id: () => ids.aFixedAsset, entryId: () => ids.aDepreciation }), body: () => ({}) },
   { label: 'export journal', route: 'journalExcel', method: 'GET', path: () => `/api/reports/journal/export-excel?companyId=${A()}` },
+  { label: 'export analytic report', route: 'analyticExcel', method: 'GET', path: () => `/api/reports/analytic/export-excel?companyId=${A()}&axisId=${ids.aAxis}&fiscalYearId=${ids.aFy}` },
   { label: 'export balance sheet', route: 'balanceSheetExcel', method: 'GET', path: () => `/api/companies/${A()}/balance-sheet/export-excel?fiscalYearId=${ids.aFy}`, params: p({ id: A }) },
   { label: 'reset balance sheet layout', route: 'balanceSheetLayoutReset', method: 'POST', path: () => `/api/companies/${A()}/balance-sheet/config/default`, params: p({ id: A }), body: () => ({ variant: 'simplified' }) },
   { label: 'create income statement line', route: 'incomeStatementLine', method: 'POST', path: () => `/api/companies/${A()}/income-statement/config/line`, params: p({ id: A }), body: () => ({ lineLabel: 'Divers', accountCodes: ['758'] }) },
@@ -844,6 +867,7 @@ export const WRITES: Call[] = [
   { label: 'remove invoice payment', route: 'invoicePayment', method: 'DELETE', path: () => `/api/invoices/${ids.aPostedInvoice}/payments/none`, params: p({ id: () => ids.aPostedInvoice, paymentId: () => 'none' }) },
   { label: 'settle invoice', route: 'invoiceSettle', method: 'POST', path: () => `/api/invoices/${ids.aPostedInvoice}/settle`, params: p({ id: () => ids.aPostedInvoice }) },
   { label: 'import invoices from Qonto', route: 'invoicesImportQonto', method: 'POST', path: () => '/api/invoices/import-qonto', body: () => ({ companyId: A() }) },
+  { label: 'import invoices from Stripe', route: 'invoicesImportStripe', method: 'POST', path: () => '/api/invoices/import-stripe', body: () => ({ companyId: A() }) },
   { label: 'import an e-invoice', route: 'invoicesImportEInvoice', method: 'POST', path: () => '/api/invoices/import-e-invoice', form: () => ({ companyId: A(), mode: 'preview' }) },
   { label: 'update VAT settings', route: 'vatSettings', method: 'PUT', path: () => `/api/companies/${A()}/vat-settings`, params: p({ id: A }), body: () => ({ servicesVatOnDebits: true }) },
   {
@@ -870,6 +894,13 @@ export const WRITES: Call[] = [
   { label: 'update expense category rule', route: 'expenseRule', method: 'PATCH', path: () => `/api/expense-category-rules/${ids.aExpenseRule}`, params: p({ id: () => ids.aExpenseRule }), body: () => ({ priority: 2 }) },
   { label: 'delete expense category rule', route: 'expenseRule', method: 'DELETE', path: () => `/api/expense-category-rules/${ids.aExpenseRule}`, params: p({ id: () => ids.aExpenseRule }) },
   { label: 'create budget', route: 'budgets', method: 'POST', path: () => '/api/budgets', body: () => ({ companyId: A(), fiscalYearId: ids.aFy }) },
+  { label: 'create analytic axis', route: 'analyticAxes', method: 'POST', path: () => '/api/analytics/axes', body: () => ({ companyId: A(), name: 'Activité' }) },
+  { label: 'rename analytic axis', route: 'analyticAxis', method: 'PATCH', path: () => `/api/analytics/axes/${ids.aAxis}`, params: p({ id: () => ids.aAxis }), body: () => ({ name: 'Projets' }) },
+  { label: 'delete analytic axis', route: 'analyticAxis', method: 'DELETE', path: () => `/api/analytics/axes/${ids.aAxis}`, params: p({ id: () => ids.aAxis }) },
+  { label: 'create analytic tag', route: 'analyticAxisTags', method: 'POST', path: () => `/api/analytics/axes/${ids.aAxis}/tags`, params: p({ id: () => ids.aAxis }), body: () => ({ name: 'Rénovation' }) },
+  { label: 'rename analytic tag', route: 'analyticTag', method: 'PATCH', path: () => `/api/analytics/tags/${ids.aTag}`, params: p({ id: () => ids.aTag }), body: () => ({ name: 'Chantier B' }) },
+  { label: 'delete analytic tag', route: 'analyticTag', method: 'DELETE', path: () => `/api/analytics/tags/${ids.aTag}`, params: p({ id: () => ids.aTag }) },
+  { label: 'set entry analytics', route: 'entryAnalytics', method: 'PUT', path: () => `/api/entries/${ids.aEntry}/analytics`, params: p({ id: () => ids.aEntry }), body: () => ({ lines: [] }) },
   { label: 'delete budget', route: 'budget', method: 'DELETE', path: () => `/api/budgets/${ids.aBudget}`, params: p({ id: () => ids.aBudget }) },
   { label: 'create budget line', route: 'budgetLines', method: 'POST', path: () => `/api/budgets/${ids.aBudget}/lines`, params: p({ id: () => ids.aBudget }), body: () => ({ accountPrefix: '6064' }) },
   { label: 'update budget line', route: 'budgetLine', method: 'PATCH', path: () => `/api/budget-lines/${ids.aBudgetLine}`, params: p({ id: () => ids.aBudgetLine }), body: () => ({ amounts: [{ month: '2026-02', amountCents: 5_000 }] }) },
@@ -918,6 +949,16 @@ export const WRITES: Call[] = [
   { label: 'set up Revolut', route: 'revolut', method: 'POST', path: () => '/api/banking/revolut', body: () => ({ companyId: A() }) },
   { label: 'authorize Revolut', route: 'revolutAuthorize', method: 'POST', path: () => '/api/banking/revolut/authorize', body: () => ({ companyId: A(), clientId: 'client-id-123' }) },
   { label: 'finish Revolut consent', route: 'revolutCallback', method: 'GET', path: () => '/api/banking/revolut/callback?state=revolutaintegration0.nonce&code=abc' },
+  // No Stripe app on this instance: starting is refused (400) before any redirection
+  { label: 'connect Stripe through the Stripe app', route: 'stripeAppAuthorize', method: 'POST', path: () => '/api/banking/stripe/authorize', body: () => ({ companyId: A(), balanceAccount: '517', granularity: 'payment' }) },
+  // A state signed for company A, started by someone else, without this browser's cookie
+  {
+    label: 'come back from the Stripe app',
+    route: 'stripeAppCallback',
+    method: 'GET',
+    path: () =>
+      `/api/banking/stripe/callback?code=ac_abc&state=${encodeURIComponent(createStripeAppState({ companyId: A(), userId: 'someone-else', integrationId: null, balanceAccount: '517', granularity: 'payment' }, getEncryptionKey() as string))}`,
+  },
   { label: 'sync integration', route: 'integrationSync', method: 'POST', path: () => `/api/integrations/${ids.aIntegration}/sync`, params: p({ id: () => ids.aIntegration }), body: () => ({}) },
   { label: 'sync integrations', route: 'integrationsSync', method: 'POST', path: () => '/api/integrations/sync', body: () => ({ companyId: A() }) },
   { label: 'refresh company data', route: 'tasksRefresh', method: 'POST', path: () => '/api/tasks/refresh', body: () => ({ companyId: A() }) },
@@ -1036,6 +1077,9 @@ export const READS: Call[] = [
   { label: 'list expense receipts', route: 'expenseReceipts', method: 'GET', path: () => `/api/expense-reports/receipts?companyId=${A()}` },
   { label: 'expense meal rule', route: 'expenseMealRule', method: 'GET', path: () => `/api/expense-reports/meal-rule?companyId=${A()}` },
   { label: 'list budgets', route: 'budgets', method: 'GET', path: () => `/api/budgets?companyId=${A()}` },
+  { label: 'list analytic axes', route: 'analyticAxes', method: 'GET', path: () => `/api/analytics/axes?companyId=${A()}` },
+  { label: 'entry analytics', route: 'entryAnalytics', method: 'GET', path: () => `/api/entries/${ids.aEntry}/analytics`, params: p({ id: () => ids.aEntry }) },
+  { label: 'analytic report', route: 'analyticReport', method: 'GET', path: () => `/api/reports/analytic?companyId=${A()}&axisId=${ids.aAxis}&fiscalYearId=${ids.aFy}` },
   { label: 'read budget', route: 'budget', method: 'GET', path: () => `/api/budgets/${ids.aBudget}`, params: p({ id: () => ids.aBudget }) },
   { label: 'budget against the books', route: 'budgetReport', method: 'GET', path: () => `/api/budgets/${ids.aBudget}/report`, params: p({ id: () => ids.aBudget }) },
   { label: 'list simple mode expenses', route: 'simpleExpenses', method: 'GET', path: () => `/api/simple/expenses?companyId=${A()}` },
@@ -1080,6 +1124,7 @@ export const READS: Call[] = [
   { label: 'income statement layout', route: 'incomeStatementLayout', method: 'GET', path: () => `/api/companies/${A()}/income-statement/config?variant=simplified`, params: p({ id: A }) },
   { label: 'read income statement line', route: 'incomeStatementLineOne', method: 'GET', path: () => `/api/companies/${A()}/income-statement/config/line/${ids.aIsLine}`, params: p({ id: A, lineId: () => ids.aIsLine }) },
   { label: 'reconciliation context of a transaction', route: 'reconcile', method: 'GET', path: () => `/api/transactions/${ids.aTransaction}/reconcile`, params: p({ id: () => ids.aTransaction }) },
+  { label: 'Stripe app availability', route: 'stripeApp', method: 'GET', path: () => `/api/banking/stripe/app?companyId=${A()}` },
 ]
 
 /**
@@ -1164,6 +1209,8 @@ export const ACCOUNTANT_FORBIDDEN = new Set([
   'set up Revolut',
   'authorize Revolut',
   'finish Revolut consent',
+  'connect Stripe through the Stripe app',
+  'come back from the Stripe app',
   'create balance sheet line through the layout action',
   'snapshot balance sheet line',
   'create balance sheet line',

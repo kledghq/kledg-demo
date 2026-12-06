@@ -181,6 +181,33 @@ Non utilisés : Qonto ne publie pas de liste des fournisseurs (ils viennent des
 - **Pièce jointe** : Kledg ne stocke pas le PDF d'une facture Qonto. Il garde l'identifiant de la pièce et demande un lien frais à Qonto à chaque ouverture (`GET /api/invoices/[id]/attachment`) ; le lien n'est suivi que vers les hôtes de fichiers de Qonto, en https, vers une adresse publique, sans redirection, avec un délai et une taille maximale (`lib/integrations/providers/qonto/files.ts`).
 - Tests : l'API est simulée sur l'adresse du bac à sable Qonto de la configuration (`QONTO_ENVIRONMENT=sandbox`), sans réseau.
 
+## Import Stripe
+
+Bouton **Importer de Stripe** de la page des factures de vente, `POST /api/invoices/import-stripe` et outil MCP `import_stripe_invoices` (droits `entries:create` et `banking:read`, limité comme tout appel bancaire). Lecture seule chez Stripe, avec la clé restreinte de la connexion Stripe ([connexions bancaires](connexions-bancaires.md#stripe-directe-solde-du-compte-de-paiement)) : elle doit aussi pouvoir lire les factures, les clients, les paiements et les taux de taxe. Code : `lib/invoices/import-stripe-invoices.service.ts`, `stripe-mapping.ts`, `stripe-payments.service.ts` (#189).
+
+Points d'accès utilisés, vérifiés dans la référence de l'API Stripe (docs.stripe.com, version `2026-11-18.endive`, envoyée dans l'en-tête `Stripe-Version`) :
+
+| Point d'accès | Ce que Kledg en tire |
+| --- | --- |
+| `GET /v1/invoices` | Factures : numéro, statut, date d'effet, échéance, client tel qu'imprimé sur la facture (nom, e-mail, adresse, numéro de TVA `eu_vat`), lignes, total |
+| `GET /v1/invoices/{id}/lines` | Les lignes d'une facture dont la liste intégrée est tronquée |
+| `GET /v1/invoice_payments?invoice=…` | Les paiements d'une facture payée : depuis la version 2025-03-31 (Basil), la facture ne porte plus son paiement |
+| `GET /v1/charges?payment_intent=…` | Les paiements (`ch_…`) d'une intention de paiement, l'identifiant que portent les opérations du compte Stripe |
+| `GET /v1/tax_rates/{id}` | Le taux de taxe (`txr_…`) qu'une ligne ne fait que nommer : pays, type de taxe (`vat`), pourcentage. Lu une fois par import |
+
+Ce qui est importé :
+
+- **Factures finalisées** (statuts `open`, `paid`, `uncollectible`), en euros, comme factures de vente d'origine Stripe (`source` et `origin` `STRIPE`, identifiant `in_…` dans `externalId`). Les brouillons et les factures annulées (`void`) sont ignorés. Le numéro reste celui de Stripe, hors des séries de Kledg (CGI ann. II art. 242 nonies A, I, 7°). Date d'émission : la date d'effet de la facture, heure de Paris.
+- **Lignes** : une ligne par ligne Stripe. Base HT : le montant taxable de sa taxe (remises déduites, prix TTC ramené au HT), sinon son montant moins ses remises. TVA : celle que Stripe a calculée, au taux que Stripe nomme (`taxes[].tax_rate_details.tax_rate`), jamais déduit des montants : 20 % est aussi le taux normal de l'Autriche et de la Bulgarie (tableau des taux de la Commission européenne), seul le pays du taux distingue la TVA française (#190).
+- **TVA française** : un taux de type `vat` d'un pays du territoire de la TVA française (France continentale et Corse, Monaco, Guadeloupe, Martinique, La Réunion : BOI-TVA-CHAMP-20-10), à un taux français, dont la taxe sur la base redonne celle de la ligne au centime près. Un taux créé à la main dans Stripe sans pays compte comme français pour un client de ce territoire ou sans adresse, et seulement pour lui. Une taxe nulle (autoliquidation, client exonéré, pas de collecte) donne une ligne à 0 %, quel que soit le pays.
+- **Écartées, avec la raison** : la TVA d'un autre pays (vente à distance taxable dans un autre État membre, déclarée au guichet unique OSS, CGI art. 258 A et 298 sexdecies G, pas encore prise en charge), une autre taxe (sales tax...), plusieurs taxes sur une ligne, une ligne négative (prorata, avoir), un total qui ne tombe pas juste au centime : la facture est signalée, jamais devinée.
+- **Clients** : un tiers client par client Stripe (`Tiers.stripeId`, unique par société), créé depuis la facture ; son nom et son e-mail suivent la dernière facture importée.
+- **Pas de doublon** : une facture se retrouve par son identifiant Stripe, et un numéro déjà présent au registre des ventes (une facture émise dans Kledg) écarte la facture Stripe. Une facture déjà comptabilisée garde ses montants : seuls son statut Stripe et ses paiements sont mis à jour.
+
+**Paiements et lettrage.** La facture garde les identifiants des paiements qui l'ont réglée (`Invoice.externalPaymentRefs`, `ch_…`). En mode par paiement, chaque paiement est une opération `stripe.charge` du compte Stripe dont la référence est cet identifiant : le paiement d'une facture se retrouve par son identifiant, jamais par son montant. Une fois la facture comptabilisée, Kledg prépare en brouillon l'écriture du paiement : débit du compte Stripe, crédit du compte client de la facture avec le compte auxiliaire du client, à la place de la vente (706) que proposerait la règle « Paiements reçus sur Stripe ». La commission reste une ligne à part, passée par sa règle. À la validation de l'écriture, le paiement s'enregistre sur la facture et la lettre quand elle est payée en entier. Cela se fait à l'import et à chaque actualisation (avant les règles). Un paiement déjà rapproché d'une autre écriture (une vente en 706 passée avant l'import) est signalé, jamais passé deux fois : choisissez l'écriture qui reste.
+
+Non pris en charge : le mode par virement (ses lignes additionnent les paiements d'un mois, le lien avec chaque facture reste à faire), les avoirs Stripe (`credit_notes`) et les factures payées par un autre moyen qu'un paiement Stripe (virement hors Stripe, solde client).
+
 ## Facturation électronique
 
 **Kledg n'est pas une plateforme agréée** (PA, longtemps appelée plateforme de dématérialisation partenaire) et ne se connecte à aucune : il n'émet ni ne transmet de facture électronique, et ne fait pas d'e-reporting. Il **importe** le fichier d'une facture reçue, que la plateforme de la société lui remet ([ci-dessous](#import-dune-facture-électronique)). Calendrier de la réforme (CGI art. 289 bis et 290, tels que modifiés par la loi n° 2026-103 de finances pour 2026, qui n'a pas changé les dates ; [impots.gouv.fr](https://www.impots.gouv.fr/professionnel/questions/partir-de-quand-suis-je-concerne-par-la-reforme-de-la-facturation)) :
