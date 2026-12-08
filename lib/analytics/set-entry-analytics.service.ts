@@ -27,12 +27,16 @@ import { writeAuditLogInTx } from '@/lib/audit/in-transaction'
 import { centsToDecimal, formatCentsFr, parseCents } from '@/lib/utils/money'
 import { isAnalyticAccount, lineAmountCents, MAX_SHARES_PER_AXIS, sharesInCents, type ShareInput } from './allocations'
 import { listAnalyticAxes, type AnalyticAxisView } from './manage-analytics.service'
+import { ANALYTIC_CHANGE_ACTION, KEY_NOT_FOUND, keyToShares } from './allocations'
+import type { AnalyticSource } from './rule-analytics'
 
 type Db = Prisma.TransactionClient
 
-export const ANALYTIC_CHANGE_ACTION = 'ANALYTIC_ALLOCATIONS_UPDATE'
+export { ANALYTIC_CHANGE_ACTION } from './allocations'
 const ENTRY_NOT_FOUND = 'Écriture introuvable'
 const MAX_HISTORY = 20
+/** Shares (or keys) of one request, all lines and axes together. */
+export const MAX_SHARES_PER_REQUEST = 5_000
 
 const ShareSchema = z.object({
   tagId: z.string({ error: "L'étiquette est requise" }).min(1, "L'étiquette est requise").max(64),
@@ -48,11 +52,20 @@ export const SetEntryAnalyticsBodySchema = z.object({
         lineId: z.string({ error: 'La ligne est requise' }).min(1).max(64),
         axes: z
           .array(
-            z.object({
-              axisId: z.string({ error: "L'axe est requis" }).min(1).max(64),
-              /** Empty: the line is no longer tagged on this axis. */
-              shares: z.array(ShareSchema, { error: 'Parts invalides' }).max(MAX_SHARES_PER_AXIS, `${MAX_SHARES_PER_AXIS} étiquettes au maximum par ligne et par axe`),
-            }),
+            z
+              .object({
+                axisId: z.string({ error: "L'axe est requis" }).min(1).max(64),
+                /** Empty: the line is no longer tagged on this axis. */
+                shares: z
+                  .array(ShareSchema, { error: 'Parts invalides' })
+                  .max(MAX_SHARES_PER_AXIS, `${MAX_SHARES_PER_AXIS} étiquettes au maximum par ligne et par axe`)
+                  .optional(),
+                /** Instead of shares: the split of an allocation key of the axis (#197 phase 2). */
+                keyId: z.string({ error: 'Clé invalide' }).min(1).max(64).optional(),
+              })
+              .refine((a) => (a.shares === undefined) !== (a.keyId === undefined), {
+                error: 'Pour chaque axe, donnez les parts ou une clé de répartition (une des deux).',
+              }),
             { error: 'Axes invalides' },
           )
           .max(20),
@@ -60,7 +73,12 @@ export const SetEntryAnalyticsBodySchema = z.object({
       { error: 'Lignes invalides' },
     )
     .min(1, 'Indiquez au moins une ligne')
-    .max(500),
+    .max(500)
+    // The per line bounds allow 200,000 shares; no entry needs that many, and
+    // each one costs a lookup inside the entry's lock
+    .refine((lines) => lines.reduce((n, l) => n + l.axes.reduce((m, a) => m + (a.shares?.length ?? 1), 0), 0) <= MAX_SHARES_PER_REQUEST, {
+      error: `${MAX_SHARES_PER_REQUEST} parts au maximum par enregistrement`,
+    }),
 })
 export type SetEntryAnalyticsInput = z.infer<typeof SetEntryAnalyticsBodySchema>
 
@@ -86,6 +104,8 @@ export interface EntryAnalyticsLine {
 export interface AnalyticHistoryItem {
   at: string
   by: string | null
+  /** Set when an assignment rule, an invoice or an expense report tagged the entry it created. */
+  source?: AnalyticSource
   /** Per line and axis, the tags before and after (names as they were then). */
   changes: AllocationChange[]
 }
@@ -101,6 +121,8 @@ interface AllocationChange {
   accountCode: string
   axisId: string
   axisName: string
+  /** The key applied, when the shares came from one. */
+  keyName?: string
   before: ShareRecord[]
   after: ShareRecord[]
 }
@@ -163,11 +185,15 @@ async function historyOf(companyId: string, entryId: string): Promise<AnalyticHi
     orderBy: { createdAt: 'desc' },
     take: MAX_HISTORY,
   })
-  return rows.map((r) => ({
-    at: r.createdAt.toISOString(),
-    by: r.userId,
-    changes: ((r.metadata as { changes?: AllocationChange[] } | null)?.changes ?? []).slice(0, 50),
-  }))
+  return rows.map((r) => {
+    const metadata = r.metadata as { changes?: AllocationChange[]; source?: AnalyticHistoryItem['source'] } | null
+    return {
+      at: r.createdAt.toISOString(),
+      by: r.userId,
+      ...(metadata?.source && { source: metadata.source }),
+      changes: (metadata?.changes ?? []).slice(0, 50),
+    }
+  })
 }
 
 /** The lines of an entry with their tags, the axes to choose from and the last changes. */
@@ -210,10 +236,19 @@ export async function setEntryAnalytics(companyId: string, entryId: string, inpu
         if (lineIds.has(line.lineId)) throw new ValidationError('Une ligne apparaît deux fois.')
         lineIds.add(line.lineId)
       }
-      const tagIds = [...new Set(input.lines.flatMap((l) => l.axes.flatMap((a) => a.shares.map((s) => s.tagId))))]
+      const tagIds = new Set(input.lines.flatMap((l) => l.axes.flatMap((a) => (a.shares ?? []).map((s) => s.tagId))))
       const axisIds = [...new Set(input.lines.flatMap((l) => l.axes.map((a) => a.axisId)))]
+      const keyIds = [...new Set(input.lines.flatMap((l) => l.axes.flatMap((a) => (a.keyId ? [a.keyId] : []))))]
+      const keys = keyIds.length
+        ? await tx.analyticKey.findMany({
+            where: { id: { in: keyIds }, companyId },
+            select: { id: true, axisId: true, name: true, archivedAt: true, shares: { select: { tagId: true, basisPoints: true }, orderBy: { basisPoints: 'desc' } } },
+          })
+        : []
+      const keyById = new Map(keys.map((k) => [k.id, k]))
+      for (const key of keys) for (const share of key.shares) tagIds.add(share.tagId)
       const [tags, axes] = await Promise.all([
-        tx.analyticTag.findMany({ where: { id: { in: tagIds }, companyId }, select: { id: true, axisId: true, name: true, archivedAt: true } }),
+        tx.analyticTag.findMany({ where: { id: { in: [...tagIds] }, companyId }, select: { id: true, axisId: true, name: true, archivedAt: true } }),
         tx.analyticAxis.findMany({ where: { id: { in: axisIds }, companyId }, select: { id: true, name: true, archivedAt: true } }),
       ])
       const tagById = new Map(tags.map((t) => [t.id, t]))
@@ -243,7 +278,17 @@ export async function setEntryAnalytics(companyId: string, entryId: string, inpu
           const current = row.allocations.filter((a) => a.axisId === axis.id)
           const before = current.map((a) => ({ tagId: a.tagId, tagName: a.tag.name, amountCents: cents(a.amount) }))
           const currentTags = new Set(current.map((a) => a.tagId))
-          for (const share of axisInput.shares) {
+          let shares: ShareInput[] = axisInput.shares ?? []
+          let keyName: string | undefined
+          if (axisInput.keyId) {
+            const key = keyById.get(axisInput.keyId)
+            if (!key) throw new NotFoundError(KEY_NOT_FOUND)
+            if (key.axisId !== axis.id) throw new ValidationError(`${where} : la clé « ${key.name} » n'est pas de l'axe « ${axis.name} ».`)
+            if (key.archivedAt) throw new ConflictError(`${where} : la clé « ${key.name} » est archivée.`)
+            shares = keyToShares(key)
+            keyName = key.name
+          }
+          for (const share of shares) {
             const tag = tagById.get(share.tagId)
             if (!tag) throw new NotFoundError('Étiquette introuvable')
             if (tag.axisId !== axis.id) throw new ValidationError(`${where} : l'étiquette « ${tag.name} » n'est pas de l'axe « ${axis.name} ».`)
@@ -252,14 +297,14 @@ export async function setEntryAnalytics(companyId: string, entryId: string, inpu
               throw new ConflictError(`${where} : l'étiquette « ${tag.name} » est archivée, elle ne reçoit plus de nouvelle ligne.`)
             }
           }
-          const split = sharesInCents(amount, axisInput.shares as ShareInput[])
+          const split = sharesInCents(amount, shares)
           if ('error' in split) {
             const detail = split.mismatch ? `${split.error} (${formatCentsFr(Math.abs(amount))})` : split.error
             throw new ValidationError(`${where}, axe « ${axis.name} » : ${detail}.`)
           }
-          const after = axisInput.shares.map((s, i) => ({ tagId: s.tagId, tagName: tagById.get(s.tagId)!.name, amountCents: split.cents[i] }))
+          const after = shares.map((s, i) => ({ tagId: s.tagId, tagName: tagById.get(s.tagId)!.name, amountCents: split.cents[i] }))
           if (sameShares(before, after)) continue
-          changes.push({ lineId: row.id, accountCode: row.account.code, axisId: axis.id, axisName: axis.name, before, after })
+          changes.push({ lineId: row.id, accountCode: row.account.code, axisId: axis.id, axisName: axis.name, ...(keyName && { keyName }), before, after })
           deletes.push({ entryLineId: row.id, axisId: axis.id })
           for (const share of after) {
             creates.push({ companyId, entryLineId: row.id, axisId: axis.id, tagId: share.tagId, amount: new Prisma.Decimal(centsToDecimal(share.amountCents)) })

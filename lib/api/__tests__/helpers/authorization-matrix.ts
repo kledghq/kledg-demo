@@ -298,9 +298,14 @@ export async function seedCompany(prefix: 'a' | 'b', name: string, slug: string,
   // An analytic axis with a tag (#197), unused so deleting either is allowed by role (not a 404)
   const axis = await prisma.analyticAxis.create({ data: { companyId: company.id, name: 'Projet' } })
   const tag = await prisma.analyticTag.create({ data: { companyId: company.id, axisId: axis.id, name: 'Chantier' } })
+  // An allocation key on its own tag, so the tag above stays deletable (#197 phase 2)
+  const keyTag = await prisma.analyticTag.create({ data: { companyId: company.id, axisId: axis.id, name: 'Siège' } })
+  const key = await prisma.analyticKey.create({ data: { companyId: company.id, axisId: axis.id, name: 'Loyer', shares: { create: [{ tagId: keyTag.id, basisPoints: 10000 }] } } })
   Object.assign(ids, {
     [`${prefix}Axis`]: axis.id,
     [`${prefix}Tag`]: tag.id,
+    [`${prefix}KeyTag`]: keyTag.id,
+    [`${prefix}Key`]: key.id,
     [`${prefix}Establishment`]: establishment.id,
     [`${prefix}Address`]: address.id,
     [`${prefix}Shareholder`]: shareholder.id,
@@ -564,7 +569,11 @@ export const ROUTE_MODULES = {
   analyticAxis: () => import('@/app/api/analytics/axes/[id]/route'),
   analyticAxisTags: () => import('@/app/api/analytics/axes/[id]/tags/route'),
   analyticTag: () => import('@/app/api/analytics/tags/[id]/route'),
+  analyticAxisKeys: () => import('@/app/api/analytics/axes/[id]/keys/route'),
+  analyticKey: () => import('@/app/api/analytics/keys/[id]/route'),
   entryAnalytics: () => import('@/app/api/entries/[id]/analytics/route'),
+  invoiceAnalytics: () => import('@/app/api/invoices/[id]/analytics/route'),
+  expenseReportAnalytics: () => import('@/app/api/expense-reports/[id]/analytics/route'),
   analyticReport: () => import('@/app/api/reports/analytic/route'),
   analyticExcel: () => import('@/app/api/reports/analytic/export-excel/route'),
   budget: () => import('@/app/api/budgets/[id]/route'),
@@ -900,7 +909,12 @@ export const WRITES: Call[] = [
   { label: 'create analytic tag', route: 'analyticAxisTags', method: 'POST', path: () => `/api/analytics/axes/${ids.aAxis}/tags`, params: p({ id: () => ids.aAxis }), body: () => ({ name: 'Rénovation' }) },
   { label: 'rename analytic tag', route: 'analyticTag', method: 'PATCH', path: () => `/api/analytics/tags/${ids.aTag}`, params: p({ id: () => ids.aTag }), body: () => ({ name: 'Chantier B' }) },
   { label: 'delete analytic tag', route: 'analyticTag', method: 'DELETE', path: () => `/api/analytics/tags/${ids.aTag}`, params: p({ id: () => ids.aTag }) },
+  { label: 'create analytic key', route: 'analyticAxisKeys', method: 'POST', path: () => `/api/analytics/axes/${ids.aAxis}/keys`, params: p({ id: () => ids.aAxis }), body: () => ({ name: 'Électricité', shares: [{ tagId: ids.aKeyTag, percent: 100 }] }) },
+  { label: 'change analytic key', route: 'analyticKey', method: 'PATCH', path: () => `/api/analytics/keys/${ids.aKey}`, params: p({ id: () => ids.aKey }), body: () => ({ name: 'Loyers' }) },
+  { label: 'delete analytic key', route: 'analyticKey', method: 'DELETE', path: () => `/api/analytics/keys/${ids.aKey}`, params: p({ id: () => ids.aKey }) },
   { label: 'set entry analytics', route: 'entryAnalytics', method: 'PUT', path: () => `/api/entries/${ids.aEntry}/analytics`, params: p({ id: () => ids.aEntry }), body: () => ({ lines: [] }) },
+  { label: 'set invoice analytics', route: 'invoiceAnalytics', method: 'PUT', path: () => `/api/invoices/${ids.aDraftInvoice}/analytics`, params: p({ id: () => ids.aDraftInvoice }), body: () => ({ analytics: [] }) },
+  { label: 'set expense report analytics', route: 'expenseReportAnalytics', method: 'PUT', path: () => `/api/expense-reports/${ids.aValidatedReport}/analytics`, params: p({ id: () => ids.aValidatedReport }), body: () => ({ analytics: [] }) },
   { label: 'delete budget', route: 'budget', method: 'DELETE', path: () => `/api/budgets/${ids.aBudget}`, params: p({ id: () => ids.aBudget }) },
   { label: 'create budget line', route: 'budgetLines', method: 'POST', path: () => `/api/budgets/${ids.aBudget}/lines`, params: p({ id: () => ids.aBudget }), body: () => ({ accountPrefix: '6064' }) },
   { label: 'update budget line', route: 'budgetLine', method: 'PATCH', path: () => `/api/budget-lines/${ids.aBudgetLine}`, params: p({ id: () => ids.aBudgetLine }), body: () => ({ amounts: [{ month: '2026-02', amountCents: 5_000 }] }) },
@@ -1079,6 +1093,8 @@ export const READS: Call[] = [
   { label: 'list budgets', route: 'budgets', method: 'GET', path: () => `/api/budgets?companyId=${A()}` },
   { label: 'list analytic axes', route: 'analyticAxes', method: 'GET', path: () => `/api/analytics/axes?companyId=${A()}` },
   { label: 'entry analytics', route: 'entryAnalytics', method: 'GET', path: () => `/api/entries/${ids.aEntry}/analytics`, params: p({ id: () => ids.aEntry }) },
+  { label: 'invoice analytics', route: 'invoiceAnalytics', method: 'GET', path: () => `/api/invoices/${ids.aDraftInvoice}/analytics`, params: p({ id: () => ids.aDraftInvoice }) },
+  { label: 'expense report analytics', route: 'expenseReportAnalytics', method: 'GET', path: () => `/api/expense-reports/${ids.aValidatedReport}/analytics`, params: p({ id: () => ids.aValidatedReport }) },
   { label: 'analytic report', route: 'analyticReport', method: 'GET', path: () => `/api/reports/analytic?companyId=${A()}&axisId=${ids.aAxis}&fiscalYearId=${ids.aFy}` },
   { label: 'read budget', route: 'budget', method: 'GET', path: () => `/api/budgets/${ids.aBudget}`, params: p({ id: () => ids.aBudget }) },
   { label: 'budget against the books', route: 'budgetReport', method: 'GET', path: () => `/api/budgets/${ids.aBudget}/report`, params: p({ id: () => ids.aBudget }) },

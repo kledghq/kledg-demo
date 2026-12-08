@@ -2,7 +2,7 @@
 
 Le guide d'utilisation (créer un axe et ses étiquettes, étiqueter une écriture, lire le résultat par étiquette) est sur le site : [La comptabilité analytique](https://www.kledg.com/fr/docs/pilotage/la-comptabilite-analytique). Cette page décrit le fonctionnement technique : code, API, règles de calcul, droits et limites d'implémentation.
 
-Le résultat de chaque projet, activité ou établissement, d'après des étiquettes données aux lignes de charges et de produits des écritures (#197). Code : `lib/analytics`, pages `/analytique/axes` (Axes analytiques) et `/analytique` (Résultat analytique), carte « Analytique » de la page d'une écriture, outils MCP `list_analytic_axes`, `get_entry_analytics`, `get_analytic_report` et, avec l'accès brouillons, `create_analytic_axis`, `create_analytic_tag`, `manage_analytic_axes`, `set_entry_analytics`.
+Le résultat de chaque projet, activité ou établissement, d'après des étiquettes données aux lignes de charges et de produits des écritures (#197). Code : `lib/analytics`, pages `/analytique/axes` (Axes analytiques) et `/analytique` (Résultat analytique), cartes « Analytique » de la page d'une écriture, d'une facture et d'une note de frais, filtre par étiquette du grand livre et de la balance, outils MCP `list_analytic_axes`, `get_entry_analytics`, `get_analytic_report` et, avec l'accès brouillons, `create_analytic_axis`, `create_analytic_tag`, `manage_analytic_axes`, `manage_analytic_keys`, `set_entry_analytics`, `set_document_analytics`. Les règles d'affectation, les factures et les notes de frais donnent aussi des étiquettes aux écritures qu'elles créent.
 
 ## Sources
 
@@ -18,9 +18,44 @@ API `GET|POST /api/analytics/axes`, `PATCH|DELETE /api/analytics/axes/[id]`, `PO
 - Un **axe** est une façon de découper le résultat (Projet, Activité, Établissement) ; ses **étiquettes** en sont les valeurs (un projet, une activité). Une ligne peut recevoir une étiquette sur chaque axe.
 - Deux axes d'une société, ou deux étiquettes d'un axe, n'ont pas le même nom, sans tenir compte des majuscules. Au plus 20 axes par société, 500 étiquettes par axe, 80 caractères par nom.
 - **Archiver** un axe ou une étiquette garde les lignes qu'il a déjà, mais il n'en reçoit plus de nouvelles. Il reste dans le résultat des périodes où il a des montants.
-- **Supprimer** n'est possible que pour un axe ou une étiquette qu'aucune ligne n'utilise (409 sinon) : une étiquette utilisée s'archive.
-- Chaque création, modification et suppression est consignée au journal d'audit (`ANALYTIC_AXIS_*`, `ANALYTIC_TAG_*`). Les écritures d'une société passent une à une (verrou consultatif `kledg:analytic-axes:<société>`), si bien que les limites et les noms en double restent vrais jusqu'à l'insertion.
+- **Supprimer** n'est possible que pour un axe ou une étiquette qu'aucune ligne, aucune clé (pour une étiquette) et aucune règle d'affectation n'utilise (409 sinon) : une étiquette utilisée s'archive. Supprimer un axe supprime ses clés.
+- Chaque création, modification et suppression est consignée au journal d'audit (`ANALYTIC_AXIS_*`, `ANALYTIC_TAG_*`, `ANALYTIC_KEY_*`, `ANALYTIC_DOCUMENT_UPDATE`), dans la même transaction que le changement, avec l'état d'avant (nom, archivage, parts d'une clé, étiquettes d'un document). Les écritures d'une société passent une à une (verrou consultatif `kledg:analytic-axes:<société>`), si bien que les limites et les noms en double restent vrais jusqu'à l'insertion.
 - Base : tables `analytic_axes`, `analytic_tags` ; une étiquette reste dans la société de son axe (clé étrangère composée `axisId, companyId`) ; sécurité au niveau des lignes ([rls.md](rls.md)).
+
+## Clés de répartition
+
+API `POST /api/analytics/axes/[id]/keys`, `PATCH|DELETE /api/analytics/keys/[id]` ; listées avec leur axe par `GET /api/analytics/axes` (`lib/analytics/manage-keys.service.ts`).
+
+- Une **clé** est une répartition d'un axe entre ses étiquettes, à réutiliser (« Loyer : 50 % Lyon, 50 % Paris »). Ses parts sont en pourcentage, deux décimales au plus (enregistrées en centièmes de pour cent, `basisPoints`), et font exactement 100 %. Chaque étiquette y figure une fois, de l'axe de la clé, non archivée. Au plus 100 clés par axe et 20 étiquettes par clé ; deux clés d'un axe n'ont pas le même nom.
+- **Appliquer une clé** à une ligne (carte « Analytique » de l'écriture, `keyId` à la place de `shares` dans `PUT /api/entries/[id]/analytics`, règle d'affectation) revient à donner ses pourcentages : mêmes arrondis, même refus d'une part arrondie à zéro. La répartition est **copiée** sur la ligne : modifier ou supprimer la clé ensuite ne change pas les lignes déjà réparties. Le journal d'audit nomme la clé (`keyName`).
+- Une clé **archivée** n'est plus proposée ni appliquée (409) ; elle se rétablit. Une clé qu'une règle utilise ne se supprime pas (409).
+- Chaque création, modification et suppression est consignée (`ANALYTIC_KEY_*`), sous le verrou des axes de la société.
+- Base : tables `analytic_keys`, `analytic_key_shares` (clés étrangères composées : une part reste dans l'axe et la société de sa clé, une étiquette ne se supprime pas tant qu'une clé la contient) ; contrainte `analytic_key_shares_basis_points` (1 à 10 000).
+
+## Étiquettes données par une règle
+
+Une [règle d'affectation](regles-d-affectation.md) peut donner, pour chaque axe, une étiquette ou une clé (`analytics` de `POST|PUT /api/transaction-rules`, `lib/analytics/rule-analytics.ts`).
+
+- À l'application (`applyRule`, `lib/transactions/rule-executor.ts`), dans la transaction qui crée le brouillon, les lignes de classe 6 et 7 reçoivent l'étiquette (toute la ligne) ou la répartition de la clé. La ligne de banque et la TVA n'en reçoivent pas. Le changement est consigné comme un changement à la main (`ANALYTIC_ALLOCATIONS_UPDATE`), avec la règle comme source (`source: { kind: 'rule', ruleId, ruleName }`) ; la page de l'écriture affiche « par la règle ».
+- Ce qui a été archivé depuis l'enregistrement de la règle (axe, étiquette, clé ou étiquette d'une clé) est sauté et noté (`skipped`) : la ligne reste sans étiquette sur cet axe. Une ligne trop petite pour une clé (une part arrondie à zéro) reste aussi sans étiquette.
+- À l'enregistrement, l'axe, l'étiquette et la clé sont de la société de la règle, l'étiquette ou la clé de cet axe, aucun archivé ; un axe une seule fois. `analytics` omis garde les étiquettes de la règle, donné (même vide) les remplace. **Dupliquer** une règle reprend ses étiquettes ; une copie vers une autre société (bibliothèque de règles) ne les reprend pas.
+- Base : table `transaction_rule_analytics` (une ligne par règle et par axe, contrainte `transaction_rule_analytics_tag_or_key` : une étiquette ou une clé, pas les deux). L'empreinte d'une règle approuvée par MCP inclut ses étiquettes.
+- Les mêmes étiquettes sont données quand l'écriture vient de la règle par un autre chemin (`applyRuleAnalyticsInTx`) :
+  - **mode simplifié** : confirmer une dépense que la règle a reconnue (`confirmExpense`, `lib/simple/confirm-expense.service.ts`) ;
+  - **Rapprochement** : enregistrer l'écriture proposée par la règle (`ruleId` de `POST /api/transactions/[id]/reconcile`, `reconcileWithNewEntry`). Le dialogue n'envoie `ruleId` que si les lignes proposées n'ont pas été changées ; une règle d'une autre société ne donne rien.
+
+## Étiquettes des factures et des notes de frais
+
+API `GET|PUT /api/invoices/[id]/analytics` et `GET|PUT /api/expense-reports/[id]/analytics` (`lib/analytics/document-analytics.service.ts`).
+
+- Une facture (achat ou vente) ou une note de frais porte, pour chaque axe, une étiquette ou une clé, comme une règle (mêmes contrôles : axe une seule fois, de la société, étiquette ou clé de cet axe, rien d'archivé). Elles sont gardées sur le document, pas sur ses lignes : les lignes d'une facture ou d'une note de frais sont réécrites à chaque modification.
+- À la **comptabilisation** (`postInvoice`, `postExpenseReport`), dans la même transaction, les lignes de classe 6 et 7 de l'écriture les reçoivent ; tiers, TVA et compte du salarié n'en reçoivent pas. L'historique de l'écriture nomme le document (`source: { kind: 'invoice', invoiceId, number }` ou `{ kind: 'expense_report', reportId, number }`). Ce qui a été archivé depuis est sauté et noté.
+- **Comptabilisé**, le document ne change plus d'étiquettes (409) : l'écriture les porte, ligne par ligne, et elles se changent sur sa page. Décomptabiliser puis comptabiliser de nouveau redonne celles du document. Le changement verrouille la ligne du document, comme la comptabilisation.
+- Base : tables `invoice_analytics` et `expense_report_analytics` (une ligne par document et par axe, contrainte `<table>_tag_or_key`), supprimées avec le document. Une étiquette, une clé ou un axe qu'un document utilise ne se supprime pas (409). Chaque changement est consigné (`ANALYTIC_DOCUMENT_UPDATE`).
+
+## Filtre du grand livre et de la balance
+
+`axisId` et `tagId` (les deux, ou aucun) dans `GET /api/reports/grand-livre` et `GET /api/reports/trial-balance` (`LedgerReportQuerySchema`, `lib/reports/report-query.ts`) : le grand livre et la balance ne prennent que la part de chaque ligne que l'étiquette a reçue (`lineAmountsSql` de `lib/reports/ledger/aggregate.ts`). Une part positive est un débit, une part négative un crédit. Seuls les comptes de classe 6 et 7 ont des parts : le grand livre et la balance filtrés sont donc ceux du résultat de l'étiquette. Une étiquette d'un autre axe ou d'une autre société répond 404. La réponse nomme l'axe et l'étiquette (`analyticTag`).
 
 ## Étiquettes des lignes
 
@@ -29,6 +64,7 @@ API `GET|PUT /api/entries/[id]/analytics` (`lib/analytics/set-entry-analytics.se
 - Seules les lignes des comptes de **classe 6** (charges) et **7** (produits) reçoivent des étiquettes : l'analytique découpe le résultat, un compte de bilan n'est le coût ou le produit d'aucun projet.
 - Le **montant d'une ligne** est son débit moins son crédit, en centimes. Sur un axe, les parts d'une ligne font exactement ce montant : une ligne est entièrement répartie sur l'axe, ou pas du tout (son montant va alors à « Sans étiquette »). Les parts sont enregistrées avec le signe de la ligne.
 - Les parts se donnent toutes en **montant** (centimes positifs, quel que soit le sens de la ligne) ou toutes en **pourcentage** (deux décimales au plus, 100 % au total). En pourcentage, chaque part est arrondie vers zéro et la dernière prend le reste, comme toute répartition d'un montant dans Kledg ([conventions.md](conventions.md#money)) ; une part qui s'arrondit à zéro est refusée. Au plus 20 étiquettes par ligne et par axe.
+- **Carte « Analytique » de l'écriture** (`components/features/analytics/entry-analytics-card.tsx`) : sur chaque axe, les parts d'une ligne se saisissent en pourcentage ou en euros (bouton « % » ou « € »), et l'éditeur envoie `percent` ou `amountCents` en conséquence. Des parts enregistrées s'ouvrent en pourcentage quand deux décimales de pourcentage redonnent leurs centimes, en euros sinon (1 000,00 € d'une ligne de 3 000,00 € ne font que 33,33 % à peu près). Changer d'unité convertit les parts ; revenir à l'unité d'avant sans rien modifier redonne les valeurs saisies. Seuls les axes dont les centimes changent sont envoyés. Avec le droit `ledger:manage`, « Nouvelle étiquette... » dans la liste des étiquettes crée l'étiquette sur l'axe (`POST /api/analytics/axes/[id]/tags`, refusé sur un axe archivé) et la choisit pour la part ; elle reste créée même si les étiquettes de l'écriture ne sont pas enregistrées.
 - `PUT` remplace les parts des lignes et des axes donnés (une liste vide retire les étiquettes de la ligne sur l'axe), garde les autres et ignore ce qui ne change pas. Une étiquette archivée, d'un autre axe ou d'une autre société est refusée.
 - **Brouillon ou écriture validée** : les étiquettes vivent hors du grand livre (table `entry_line_allocations`), si bien que l'écriture, son empreinte et le FEC ne changent pas.
 - **Historique** : chaque changement écrit au journal d'audit `ANALYTIC_ALLOCATIONS_UPDATE`, dans la même transaction, avec l'écriture, et par ligne et par axe les parts avant et après (noms des étiquettes à ce moment). La page de l'écriture et `GET` en montrent les 20 derniers. Les changements d'une même écriture passent un à un (la ligne de l'écriture est verrouillée), si bien que l'« avant » est bien l'état remplacé.
@@ -46,13 +82,18 @@ API `GET /api/reports/analytic?companyId=&axisId=&fiscalYearId=&startDate=&endDa
 - Une étiquette active sans montant apparaît à zéro ; une étiquette archivée n'apparaît que si elle a des montants sur la période.
 - **Excel** : deux feuilles, « Résultat par étiquette » et « Détail par compte » ; fichier `Analytique_<axe>_<société>_<date>.xlsx`.
 
+## Budget par étiquette
+
+Une étiquette (un projet) peut avoir son budget pour un exercice, à côté de celui de l'entreprise, comparé à la part des écritures qu'elle a reçue : [budget](budget.md#budget-dune-étiquette-projet). Le widget « Projets suivis » du [tableau de bord](tableau-de-bord.md) donne, pour chaque étiquette qui a un budget, son résultat à date face au prévu. Une étiquette ou un axe qui a un budget ne se supprime pas (409).
+
 ## Droits
 
 | Action | Droit |
 | --- | --- |
-| Créer, renommer, archiver, supprimer un axe ou une étiquette | `ledger:manage` |
-| Lire les axes et les étiquettes d'une écriture | `entries:read` |
-| Changer les étiquettes d'une écriture | `entries:update` |
+| Créer, renommer, archiver, supprimer un axe, une étiquette ou une clé, y compris une étiquette créée depuis la page d'une écriture | `ledger:manage` |
+| Donner des étiquettes à une règle d'affectation | `ledger:manage` (droit des règles) |
+| Lire les axes et les étiquettes d'une écriture, d'une facture ou d'une note de frais | `entries:read` |
+| Changer les étiquettes d'une écriture, d'une facture ou d'une note de frais | `entries:update` |
 | Résultat par étiquette | `reports:read` |
 | Export Excel | `reports:export`, dans la limite d'exports de l'utilisateur |
 
@@ -60,9 +101,10 @@ API `GET /api/reports/analytic?companyId=&axisId=&fiscalYearId=&startDate=&endDa
 
 `list_analytic_axes` et `get_entry_analytics` (droit `entries:read`), `get_analytic_report` (droit `reports:read`, `detail` pour les comptes) : montants en euros, parts aussi en pourcentage de la ligne. `export_report` avec `analytic_excel` et `axisId` renvoie le fichier Excel.
 
-Avec l'accès Lecture et brouillons (`kledg:write`), comme les routes : `create_analytic_axis` et `create_analytic_tag` (droit `ledger:manage`), `manage_analytic_axes` (renommer, archiver, rétablir ou supprimer un axe ou une étiquette, droit `ledger:manage`), `set_entry_analytics` (droit `entries:update`, parts en euros ou en pourcentage). Ces outils ne touchent jamais les écritures. Voir [mcp.md](mcp.md).
+Avec l'accès Lecture et brouillons (`kledg:write`), comme les routes : `create_analytic_axis` et `create_analytic_tag` (droit `ledger:manage`), `manage_analytic_axes` (renommer, archiver, rétablir ou supprimer un axe ou une étiquette, droit `ledger:manage`), `manage_analytic_keys` (créer, modifier, archiver, rétablir ou supprimer une clé, droit `ledger:manage`), `set_entry_analytics` (droit `entries:update`, parts en euros ou en pourcentage, ou `keyId`), `set_document_analytics` (étiquettes d'une facture ou d'une note de frais ; sans `analytics`, lecture). `get_trial_balance` et `get_ledger_report` prennent `axisId` et `tagId`. `list_analytic_axes` donne les clés de chaque axe. `create_rule` et `update_rule` (accès complet) prennent `analytics`. Ces outils ne touchent jamais les écritures. Voir [mcp.md](mcp.md).
 
 ## Hors de cette version
 
-- Pas de répartition automatique (clés de répartition, règles d'affectation qui étiquettent) ni de budget par étiquette.
+- Pas de widget distinct par projet : un seul widget, « Projets suivis », les liste (cinq au plus, les autres dans Budget).
+- Pas d'étiquette par ligne de facture ou de note de frais : une par axe pour tout le document, à détailler ensuite sur l'écriture.
 - Pas de colonnes analytiques dans le FEC ni dans les autres exports.
