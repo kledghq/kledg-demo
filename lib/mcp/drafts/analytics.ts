@@ -23,6 +23,8 @@ import {
   updateAnalyticTag,
 } from '@/lib/analytics/manage-analytics.service'
 import { SetEntryAnalyticsBodySchema, setEntryAnalytics } from '@/lib/analytics/set-entry-analytics.service'
+import { MAX_LINES_TO_TAG, TagLinesBodySchema, tagLines } from '@/lib/analytics/lines-to-tag.service'
+import { ApplyRuleAnalyticsBodySchema, applyRuleAnalyticsToPast } from '@/lib/analytics/rule-analytics-past.service'
 import { CreateKeyBodySchema, UpdateKeyBodySchema, createAnalyticKey, deleteAnalyticKey, updateAnalyticKey } from '@/lib/analytics/manage-keys.service'
 import { shareToPercent } from '@/lib/analytics/allocations'
 import { DocumentAnalyticsBodySchema, getDocumentAnalytics, setDocumentAnalytics } from '@/lib/analytics/document-analytics.service'
@@ -248,6 +250,68 @@ const setEntryAnalyticsTool = draftTool({
   audit: (args) => ({ entryId: args.entryId, lines: args.lines.length }),
 })
 
+const tagLinesTool = draftTool({
+  name: 'tag_lines',
+  title: 'Étiqueter des lignes en une fois',
+  summary:
+    'Gives one tag (100 %) or one allocation key of an axis to many charge and produit lines at once, across entries, draft or validated (tags are kept outside the ledger). Their tags on that axis are REPLACED; other axes are kept. Entry by entry: an entry refused (closed fiscal year, a line that is not of class 6 or 7, an archived tag) is listed with its reason and the others are tagged. Get the line ids with list_lines_to_tag, the tag and key ids with list_analytic_axes.',
+  never: NEVER_BOOKS,
+  amounts: 'none',
+  input: {
+    axisId: z.string().min(1).max(64).describe('Axis id, from list_analytic_axes.'),
+    lineIds: z.array(z.string().min(1).max(64)).min(1).max(MAX_LINES_TO_TAG).describe('Line ids, from list_lines_to_tag.'),
+    tagId: z.string().min(1).max(64).optional().describe('A tag of the axis (or keyId).'),
+    keyId: z.string().min(1).max(64).optional().describe('An allocation key of the axis (or tagId).'),
+  },
+  permission: { entries: ['update'] },
+  destructive: false,
+  idempotent: true,
+  async execute(args) {
+    const body = parseInput(TagLinesBodySchema, { axisId: args.axisId, lineIds: args.lineIds, tagId: args.tagId, keyId: args.keyId })
+    const result = await tagLines(args.companyId, body)
+    return {
+      ...result,
+      changes: { lines: result.tagged, entries: result.entries },
+      reviewUrl: kledgPageUrl(args.companyId, 'analytique/lignes'),
+      message:
+        result.failed.length > 0
+          ? `${result.tagged} ligne(s) étiquetée(s), ${result.failed.length} écriture(s) refusée(s).`
+          : `${result.tagged} ligne(s) étiquetée(s) dans ${result.entries} écriture(s).`,
+    }
+  },
+  audit: (args, result) => ({ axisId: args.axisId, lines: args.lineIds.length, tagged: result.tagged, failed: result.failed.length }),
+})
+
+const applyRuleAnalyticsTool = draftTool({
+  name: 'apply_rule_analytics',
+  title: "Appliquer les étiquettes d'une règle aux écritures existantes",
+  summary:
+    "Gives a transaction rule's analytic tags (its tag or key per axis, from list_rules) to the entries already created from the bank transactions the rule matches, in the open fiscal years: only the class 6 and 7 lines that have no tag yet on an axis of the rule; a line already tagged on that axis is left as it is. Call it with dryRun true first to get the number of entries and lines, then without. At most 500 entries per call: `remaining` says how many are left.",
+  never: NEVER_BOOKS,
+  amounts: 'none',
+  input: {
+    ruleId: z.string().min(1).max(64).describe('Rule id, from list_rules.'),
+    fiscalYearId: z.string().min(1).max(64).optional().describe('Only this open fiscal year (all the open ones by default).'),
+    dryRun: z.boolean().optional().describe('Count only, write nothing.'),
+  },
+  permission: { entries: ['update'] },
+  destructive: false,
+  idempotent: true,
+  async execute(args) {
+    const body = parseInput(ApplyRuleAnalyticsBodySchema, { fiscalYearId: args.fiscalYearId, dryRun: args.dryRun ?? false })
+    const result = await applyRuleAnalyticsToPast(args.companyId, args.ruleId, body)
+    return {
+      ...result,
+      changes: { lines: result.dryRun ? 0 : result.lines, entries: result.dryRun ? 0 : result.entries },
+      reviewUrl: kledgPageUrl(args.companyId, `rules/${args.ruleId}`),
+      message: result.dryRun
+        ? `${result.lines} ligne(s) de ${result.entries} écriture(s) recevraient les étiquettes de la règle.`
+        : `${result.lines} ligne(s) étiquetée(s) dans ${result.entries} écriture(s)${result.remaining > 0 ? `, ${result.remaining} écriture(s) restante(s)` : ''}.`,
+    }
+  },
+  audit: (args, result) => ({ ruleId: args.ruleId, dryRun: result.dryRun, entries: result.entries, lines: result.lines }),
+})
+
 const setDocumentAnalyticsTool = draftTool({
   name: 'set_document_analytics',
   title: 'Étiquettes d’une facture ou d’une note de frais',
@@ -293,4 +357,6 @@ export function registerAnalyticsDraftTools(register: RegisterDraftTool) {
   register(manageKeysTool)
   register(setEntryAnalyticsTool)
   register(setDocumentAnalyticsTool)
+  register(tagLinesTool)
+  register(applyRuleAnalyticsTool)
 }

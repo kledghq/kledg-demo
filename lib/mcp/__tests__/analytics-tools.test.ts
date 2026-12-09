@@ -30,6 +30,10 @@ vi.mock('@/lib/analytics/set-entry-analytics.service', async (importOriginal) =>
   ...(await importOriginal<typeof import('@/lib/analytics/set-entry-analytics.service')>()),
   getEntryAnalytics: vi.fn(),
 }))
+vi.mock('@/lib/analytics/lines-to-tag.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/analytics/lines-to-tag.service')>()),
+  listLinesToTag: vi.fn(),
+}))
 vi.mock('@/lib/analytics/get-analytic-report.service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/analytics/get-analytic-report.service')>()),
   getAnalyticReport: vi.fn(),
@@ -39,6 +43,7 @@ import { registerKledgTools } from '@/lib/mcp/tools'
 import { listAnalyticAxes } from '@/lib/analytics/manage-analytics.service'
 import { getEntryAnalytics } from '@/lib/analytics/set-entry-analytics.service'
 import { getAnalyticReport } from '@/lib/analytics/get-analytic-report.service'
+import { listLinesToTag } from '@/lib/analytics/lines-to-tag.service'
 import { buildAnalyticResult } from '@/lib/analytics/report'
 import { NotFoundError } from '@/lib/accounting/errors'
 import type { ToolResult } from '@/lib/mcp/tool-result'
@@ -113,6 +118,7 @@ describe('get_analytic_report', () => {
     axis: { id: 'ax1', name: 'Projet', archived: false },
     fiscalYear: { id: 'fy', year: 2026, startDate: '2026-01-01', endDate: '2026-12-31', isClosed: false },
     period: { startDate: '2026-01-01', endDate: '2026-12-31' },
+    view: 'total' as const,
     ...buildAnalyticResult({
       accounts: [
         { accountId: 'a7', code: '706000', label: 'Prestations', totalCents: -100_000 },
@@ -137,5 +143,57 @@ describe('get_analytic_report', () => {
 
     const brief = parse(await tool('get_analytic_report')({ companyId: 'c1', axisId: 'ax1', detail: false }))
     expect(brief.rows[0].accounts).toBeUndefined()
+  })
+
+  it('passes the view and the second axis, and answers the month, N-1 and cross figures in euros', async () => {
+    vi.mocked(getAnalyticReport).mockResolvedValue({
+      ...report,
+      view: 'compare',
+      monthly: { months: ['2026-01'], rows: [{ tagId: 't1', name: 'Nord', archived: false, monthsCents: [100_000], resultatCents: 100_000 }], totals: { monthsCents: [100_000], resultatCents: 100_000 } },
+      comparison: {
+        previousFiscalYear: { id: 'fy25', year: 2025, startDate: '2025-01-01', endDate: '2025-12-31', isClosed: true },
+        previousPeriod: { startDate: '2025-01-01', endDate: '2025-12-31' },
+        rows: [{ tagId: 't1', name: 'Nord', archived: false, current: { produitsCents: 100_000, chargesCents: 0, resultatCents: 100_000 }, previous: { produitsCents: 0, chargesCents: 5_000, resultatCents: -5_000 }, variationCents: 105_000 }],
+        totals: { current: { produitsCents: 100_000, chargesCents: 0, resultatCents: 100_000 }, previous: { produitsCents: 0, chargesCents: 5_000, resultatCents: -5_000 }, variationCents: 105_000 },
+      },
+      cross: {
+        axis: { id: 'ax2', name: 'Site', archived: false },
+        columns: [{ tagId: null, name: 'Sans étiquette (Site)', archived: false }],
+        rows: [{ tagId: 't1', name: 'Nord', archived: false, cellsCents: [100_000], resultatCents: 100_000 }],
+        totals: { cellsCents: [100_000], resultatCents: 100_000 },
+      },
+    })
+    const data = parse(await tool('get_analytic_report')({ companyId: 'c1', axisId: 'ax1', view: 'compare', crossAxisId: 'ax2' }))
+    expect(vi.mocked(getAnalyticReport).mock.calls[0][1]).toMatchObject({ axisId: 'ax1', view: 'compare', crossAxisId: 'ax2' })
+    expect(data.monthly).toEqual({ months: ['2026-01'], rows: [{ tagId: 't1', tag: 'Nord', archived: false, resultatByMonth: [1000], resultat: 1000 }], totals: { resultatByMonth: [1000], resultat: 1000 } })
+    expect(data.comparison.rows[0]).toEqual({ tagId: 't1', tag: 'Nord', archived: false, current: { produits: 1000, charges: 0, resultat: 1000 }, previous: { produits: 0, charges: 50, resultat: -50 }, variation: 1050 })
+    expect(data.comparison.totals.variation).toBe(1050)
+    expect(data.cross.rows).toEqual([{ tagId: 't1', tag: 'Nord', archived: false, resultatByColumn: [1000], resultat: 1000 }])
+    expect(data.cross.columns).toEqual([{ tagId: null, tag: 'Sans étiquette (Site)', archived: false }])
+  })
+
+  it('refuses an unknown view', async () => {
+    const result = await tool('get_analytic_report')({ companyId: 'c1', axisId: 'ax1', view: 'weekly' })
+    expect(result.isError).toBe(true)
+  })
+})
+
+describe('list_lines_to_tag', () => {
+  it('lists the lines to tag in euros, with the right to read entries', async () => {
+    vi.mocked(listLinesToTag).mockResolvedValue({
+      axis: { id: 'ax1', name: 'Projet', archived: false },
+      fiscalYear: { id: 'fy1', year: 2026, isClosed: false },
+      lines: [
+        { lineId: 'l1', entryId: 'e1', entryNumber: 'OD-1', date: '2026-03-02', status: 'validated', journalCode: 'OD', accountCode: '6064', accountLabel: 'Fournitures', label: 'Papier', thirdParty: null, amountCents: 12_345, tags: [] },
+      ],
+      total: 51,
+      totalCents: 99_999,
+      page: 1,
+      pageSize: 50,
+    })
+    const data = parse(await tool('list_lines_to_tag')({ companyId: 'c1', axisId: 'ax1', account: '60', show: 'untagged', page: 1 }))
+    expect(guard.require).toHaveBeenCalledWith('c1', { entries: ['read'] })
+    expect(vi.mocked(listLinesToTag).mock.calls[0]).toEqual(['c1', expect.objectContaining({ axisId: 'ax1', account: '60', show: 'untagged', page: 1 })])
+    expect(data).toMatchObject({ total: 51, totalAmount: 999.99, pages: 2, lines: [{ lineId: 'l1', amount: 123.45, tags: [] }] })
   })
 })

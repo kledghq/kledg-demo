@@ -90,6 +90,8 @@ export type AnalyticSource =
   | { kind: 'rule'; ruleId: string; ruleName: string }
   | { kind: 'invoice'; invoiceId: string; number: string }
   | { kind: 'expense_report'; reportId: string; number: string }
+  /** A CSV file of tags (import-analytics.service.ts): the file name, as sent. */
+  | { kind: 'import'; fileName: string }
 
 /** Included with a stored target (rule, invoice, report): what applying it needs. */
 export const ANALYTIC_TARGET_INCLUDE = {
@@ -121,20 +123,29 @@ const SOURCE_LABEL: Record<AnalyticSource['kind'], (source: AnalyticSource) => s
   rule: (s) => `rule ${(s as { ruleName: string }).ruleName}`,
   invoice: (s) => `invoice ${(s as { number: string }).number}`,
   expense_report: (s) => `expense report ${(s as { number: string }).number}`,
+  import: (s) => `import of ${(s as { fileName: string }).fileName}`,
 }
 
 /**
  * Gives the targets (a tag or a key per axis) to the class 6 and 7 lines of
  * an entry just created, in the caller's transaction, written to the audit
  * log like a change made by hand with its source. What was archived since
- * the targets were saved is skipped and noted. Answers the number of lines
- * tagged.
+ * the targets were saved is skipped and noted. With `onlyUntagged` (an
+ * entry already in the books), a line that has tags on an axis is left as it
+ * is on that axis. Answers the number of lines tagged.
  */
-export async function applyAnalyticTargetsInTx(db: Db, companyId: string, entryId: string, analytics: AnalyticTarget[], source: AnalyticSource): Promise<number> {
+export async function applyAnalyticTargetsInTx(
+  db: Db,
+  companyId: string,
+  entryId: string,
+  analytics: AnalyticTarget[],
+  source: AnalyticSource,
+  options: { onlyUntagged?: boolean } = {},
+): Promise<number> {
   if (analytics.length === 0) return 0
   const entry = await db.accountingEntry.findFirst({
     where: { id: entryId, companyId },
-    select: { entryNumber: true, status: true, lines: { select: { id: true, debit: true, credit: true, account: { select: { code: true } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
+    select: { entryNumber: true, status: true, lines: { select: { id: true, debit: true, credit: true, account: { select: { code: true } }, allocations: { select: { axisId: true } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
   })
   if (!entry) return 0
 
@@ -167,6 +178,8 @@ export async function applyAnalyticTargetsInTx(db: Db, companyId: string, entryI
 
     for (const line of entry.lines) {
       if (!isAnalyticAccount(line.account.code)) continue
+      // An entry already in the books: a line tagged on the axis keeps its tags
+      if (options.onlyUntagged && line.allocations.some((x) => x.axisId === a.axisId)) continue
       const amount = lineAmountCents(cents(line.debit), cents(line.credit))
       if (amount === 0) continue
       const split = sharesInCents(amount, shares)

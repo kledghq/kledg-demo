@@ -65,12 +65,18 @@ describe.skipIf(!available)('analytic routes (PostgreSQL)', () => {
       axisKeys: await import('@/app/api/analytics/axes/[id]/keys/route'),
       key: await import('@/app/api/analytics/keys/[id]/route'),
       entry: await import('@/app/api/entries/[id]/analytics/route'),
+      entries: await import('@/app/api/entries/route'),
+      entryItem: await import('@/app/api/entries/[id]/route'),
       report: await import('@/app/api/reports/analytic/route'),
       excel: await import('@/app/api/reports/analytic/export-excel/route'),
       invoice: await import('@/app/api/invoices/[id]/analytics/route'),
       expenseReport: await import('@/app/api/expense-reports/[id]/analytics/route'),
       trialBalance: await import('@/app/api/reports/trial-balance/route'),
       grandLivre: await import('@/app/api/reports/grand-livre/route'),
+      lines: await import('@/app/api/analytics/lines/route'),
+      linesTag: await import('@/app/api/analytics/lines/tag/route'),
+      ruleApply: await import('@/app/api/transaction-rules/[id]/apply-analytics/route'),
+      importFile: await import('@/app/api/analytics/import/route'),
     })
   })
 
@@ -151,6 +157,43 @@ describe.skipIf(!available)('analytic routes (PostgreSQL)', () => {
     expect((await call('accountant', 'axis', 'DELETE', `/api/analytics/axes/${axis.id}`, undefined, { id: axis.id })).status).toBe(409)
   })
 
+  it('lists the lines to tag and tags several at once, for members with the right', async () => {
+    const axis = await (await call('accountant', 'axes', 'POST', '/api/analytics/axes', { companyId: books.companyId, name: 'Projet', tags: ['Nord'] })).json()
+    const entry = await sale()
+    const lineId = entry.lines.find((l) => l.account.code === '706000')!.id
+    const path = `/api/analytics/lines?companyId=${books.companyId}&axisId=${axis.id}&fiscalYearId=${books.fiscalYearId}`
+
+    const listed = await call('viewer', 'lines', 'GET', path)
+    expect(listed.status).toBe(200)
+    expect((await listed.json()).lines.map((l: { lineId: string }) => l.lineId)).toEqual([lineId])
+
+    const body = { companyId: books.companyId, axisId: axis.id, lineIds: [lineId], tagId: axis.tags[0].id }
+    expect((await call('viewer', 'linesTag', 'POST', '/api/analytics/lines/tag', body)).status).toBe(403)
+    expect((await call('outsider', 'linesTag', 'POST', '/api/analytics/lines/tag', { ...body, companyId: other.companyId })).status).toBe(404)
+    const tagged = await call('accountant', 'linesTag', 'POST', '/api/analytics/lines/tag', body)
+    expect(tagged.status).toBe(200)
+    expect(await tagged.json()).toMatchObject({ tagged: 1, entries: 1, failed: [] })
+    expect((await (await call('viewer', 'lines', 'GET', path)).json()).lines).toEqual([])
+  })
+
+  it("applies a rule's tags to past entries for members who may change tags, never to another company's rule", async () => {
+    const axis = await (await call('accountant', 'axes', 'POST', '/api/analytics/axes', { companyId: books.companyId, name: 'Projet', tags: ['Nord'] })).json()
+    const { createRule } = await import('@/lib/transactions/manage-rules.service')
+    const rule = await createRule(books.companyId, {
+      name: 'Loyer',
+      journalCode: 'BQ',
+      conditions: [{ conditionType: 'label', operator: 'contains', value: 'LOYER' }],
+      entryLines: [{ accountCode: '6064', lineType: 'auto', amountType: 'full', order: 0 }],
+      analytics: [{ axisId: axis.id, tagId: axis.tags[0].id }],
+    })
+    const path = `/api/transaction-rules/${rule.id}/apply-analytics`
+    expect((await call('viewer', 'ruleApply', 'POST', path, { dryRun: true }, { id: rule.id })).status).toBe(403)
+    expect((await call('outsider', 'ruleApply', 'POST', path, { dryRun: true }, { id: rule.id })).status).toBe(404)
+    const preview = await call('accountant', 'ruleApply', 'POST', path, { dryRun: true }, { id: rule.id })
+    expect(preview.status).toBe(200)
+    expect(await preview.json()).toEqual({ entries: 0, lines: 0, remaining: 0, dryRun: true })
+  })
+
   it('answers 404 for the axis, tag or entry of another company', async () => {
     const axis = await (await call('accountant', 'axes', 'POST', '/api/analytics/axes', { companyId: books.companyId, name: 'Projet', tags: ['Nord'] })).json()
     const entry = await sale()
@@ -194,6 +237,48 @@ describe.skipIf(!available)('analytic routes (PostgreSQL)', () => {
     // The line keeps the split of the deleted key
     const read = await call('viewer', 'entry', 'GET', `/api/entries/${entry.id}/analytics`, undefined, { id: entry.id })
     expect((await read.json()).lines.find((l: { id: string }) => l.id === lineId).allocations).toHaveLength(2)
+  })
+
+  it('tags the lines given with an entry on creation and on a draft edit, in the same request', async () => {
+    const axis = await (await call('accountant', 'axes', 'POST', '/api/analytics/axes', { companyId: books.companyId, name: 'Projet', tags: ['Nord', 'Sud'] })).json()
+    const [north, south] = axis.tags
+    const body = (tagId: string, debit = '120.00') => ({
+      companyId: books.companyId,
+      journalId: books.journals.AC,
+      date: '2026-02-10',
+      description: 'Fournitures',
+      lines: [
+        { accountId: books.accounts['6064'], debit, credit: '0', analytics: [{ axisId: axis.id, tagId }] },
+        { accountId: books.accounts['512000'], debit: '0', credit: debit },
+      ],
+    })
+    const created = await call('accountant', 'entries', 'POST', '/api/entries', body(north.id))
+    expect(created.status).toBe(201)
+    const entry = await created.json()
+    const tagsOf = async () => {
+      const read = await call('viewer', 'entry', 'GET', `/api/entries/${entry.id}/analytics`, undefined, { id: entry.id })
+      return (await read.json()).lines.flatMap((l: { allocations: Array<{ tagName: string; amountCents: number }> }) => l.allocations.map((a) => [a.tagName, a.amountCents]))
+    }
+    expect(await tagsOf()).toEqual([['Nord', 12_000]])
+
+    const edited = await call('accountant', 'entryItem', 'PATCH', `/api/entries/${entry.id}`, body(south.id, '80.00'), { id: entry.id })
+    expect(edited.status).toBe(200)
+    expect(await tagsOf()).toEqual([['Sud', 8_000]])
+
+    // A tag and a key on one axis: 400 with the French message, nothing written
+    const both = await call('accountant', 'entries', 'POST', '/api/entries', {
+      ...body(north.id),
+      lines: [{ ...body(north.id).lines[0], analytics: [{ axisId: axis.id, tagId: north.id, keyId: 'k' }] }, body(north.id).lines[1]],
+    })
+    expect(both.status).toBe(400)
+    expect((await both.json()).error).toMatch(/une étiquette ou une clé de répartition, pas les deux/)
+    // A tag of another company: 404, the entry is not created either
+    const foreign = await (await call('outsider', 'axes', 'POST', '/api/analytics/axes', { companyId: other.companyId, name: 'Projet', tags: ['Nord'] })).json()
+    const refused = await call('accountant', 'entries', 'POST', '/api/entries', body(foreign.tags[0].id))
+    expect(refused.status).toBe(404)
+    expect(await prisma.accountingEntry.count({ where: { companyId: books.companyId } })).toBe(1)
+    // A read-only member creates nothing, tags or not
+    expect((await call('viewer', 'entries', 'POST', '/api/entries', body(north.id))).status).toBe(403)
   })
 
   it('validates the input with French messages', async () => {
@@ -266,5 +351,88 @@ describe.skipIf(!available)('analytic routes (PostgreSQL)', () => {
     expect(ledger.status).toBe(200)
     const half = await call('viewer', 'trialBalance', 'GET', `/api/reports/trial-balance?${period}&axisId=${axis.id}`)
     expect(half.status).toBe(400)
+  })
+
+  it('answers the views of the report, the cross matrix and its sheets, and the grand livre of the lines without tag', async () => {
+    const projet = await (await call('accountant', 'axes', 'POST', '/api/analytics/axes', { companyId: books.companyId, name: 'Projet', tags: ['Nord', 'Sud'] })).json()
+    const site = await (await call('accountant', 'axes', 'POST', '/api/analytics/axes', { companyId: books.companyId, name: 'Site', tags: ['Lyon'] })).json()
+    const entry = await sale()
+    const lineId = entry.lines.find((l) => l.account.code === '706000')!.id
+    const tagged = await call('accountant', 'entry', 'PUT', `/api/entries/${entry.id}/analytics`, {
+      lines: [{ lineId, axes: [{ axisId: projet.id, shares: [{ tagId: projet.tags[0].id, percent: 80 }, { tagId: projet.tags[1].id, percent: 20 }] }] }],
+    }, { id: entry.id })
+    expect(tagged.status).toBe(200)
+    const base = `/api/reports/analytic?companyId=${books.companyId}&axisId=${projet.id}`
+
+    const monthly = await call('viewer', 'report', 'GET', `${base}&view=monthly`)
+    expect(monthly.status).toBe(200)
+    const monthlyBody = await monthly.json()
+    expect(monthlyBody.view).toBe('monthly')
+    expect(monthlyBody.monthly.rows.map((r: { name: string; monthsCents: number[] }) => [r.name, r.monthsCents[0]])).toEqual([
+      ['Nord', 120_000],
+      ['Sud', 30_000],
+    ])
+
+    const compared = await call('viewer', 'report', 'GET', `${base}&view=compare`)
+    expect((await compared.json()).comparison.previousFiscalYear).toMatchObject({ year: 2025 })
+
+    const crossed = await call('viewer', 'report', 'GET', `${base}&crossAxisId=${site.id}`)
+    expect(crossed.status).toBe(200)
+    const cross = (await crossed.json()).cross
+    expect(cross.columns.map((c: { name: string }) => c.name)).toEqual(['Lyon', 'Sans étiquette (Site)'])
+    expect(cross.rows.map((r: { name: string; cellsCents: number[] }) => [r.name, r.cellsCents])).toEqual([
+      ['Nord', [0, 120_000]],
+      ['Sud', [0, 30_000]],
+      ['Sans étiquette (Projet)', [0, 0]],
+    ])
+
+    const wrongView = await call('viewer', 'report', 'GET', `${base}&view=weekly`)
+    expect(wrongView.status).toBe(400)
+    expect((await wrongView.json()).error).toMatch(/Vue inconnue/)
+    const sameAxis = await call('viewer', 'report', 'GET', `${base}&crossAxisId=${projet.id}`)
+    expect(sameAxis.status).toBe(400)
+    expect((await call('outsider', 'report', 'GET', `/api/reports/analytic?companyId=${other.companyId}&axisId=${projet.id}&crossAxisId=${site.id}`)).status).toBe(404)
+
+    const excel = await call('accountant', 'excel', 'GET', `/api/reports/analytic/export-excel?companyId=${books.companyId}&axisId=${projet.id}&view=compare&crossAxisId=${site.id}`)
+    expect(excel.status).toBe(200)
+    expect((await call('viewer', 'excel', 'GET', `/api/reports/analytic/export-excel?companyId=${books.companyId}&axisId=${projet.id}&view=monthly`)).status).toBe(403)
+
+    // Drill-down of the "Sans étiquette (Site)" row: the 706000 line, whole
+    const untagged = await call('viewer', 'grandLivre', 'GET', `/api/reports/grand-livre?companyId=${books.companyId}&fiscalYearId=${books.fiscalYearId}&axisId=${site.id}&tagId=none`)
+    expect(untagged.status).toBe(200)
+    const ledger = await untagged.json()
+    expect(ledger.analyticTag).toMatchObject({ axisName: 'Site', tagId: 'none', tagName: 'Sans étiquette' })
+    expect(ledger.accounts.map((a: { account: { code: string }; totals: { credit: number } }) => [a.account.code, a.totals.credit])).toEqual([['706000', 1500]])
+    const onProjet = await (await call('viewer', 'grandLivre', 'GET', `/api/reports/grand-livre?companyId=${books.companyId}&fiscalYearId=${books.fiscalYearId}&axisId=${projet.id}&tagId=none`)).json()
+    expect(onProjet.accounts).toEqual([])
+    expect((await call('outsider', 'grandLivre', 'GET', `/api/reports/grand-livre?companyId=${other.companyId}&axisId=${site.id}&tagId=none`)).status).toBe(404)
+  })
+
+  it('imports tags from a CSV file: preview, then import, for the books of the company only', async () => {
+    const created = await call('accountant', 'axes', 'POST', '/api/analytics/axes', { companyId: books.companyId, name: 'Projet', tags: ['Nord'] })
+    const axis = await created.json()
+    const entry = await sale()
+    const upload = async (as: keyof typeof USERS, fields: Record<string, string>) => {
+      state.user = USERS[as]
+      const form = new FormData()
+      for (const [name, value] of Object.entries(fields)) form.set(name, value)
+      form.set('file', new File([`\uFEFFÉcriture;Compte;Axe;Étiquette;Pourcentage\n${entry.entryNumber};706000;Projet;Nord;100\n`], 'tags.csv', { type: 'text/csv' }))
+      return routes.importFile.POST(new NextRequest('http://localhost/api/analytics/import', { method: 'POST', body: form }), { params: Promise.resolve({}) })
+    }
+    const fields = { companyId: books.companyId, fiscalYearId: books.fiscalYearId }
+
+    const preview = await upload('accountant', fields)
+    expect(preview.status).toBe(200)
+    expect((await preview.json()).totals).toMatchObject({ rows: 1, refused: 0, linesTagged: 1 })
+    expect(await prisma.entryLineAllocation.count()).toBe(0)
+
+    expect((await upload('viewer', { ...fields, mode: 'import' })).status).toBe(403)
+    expect((await upload('outsider', { ...fields, mode: 'import' })).status).toBe(404)
+    // A member of another company cannot reach this company's fiscal year from its own
+    expect((await upload('outsider', { companyId: other.companyId, fiscalYearId: books.fiscalYearId })).status).toBe(404)
+
+    const imported = await upload('accountant', { ...fields, mode: 'import' })
+    expect(imported.status).toBe(200)
+    expect(await prisma.entryLineAllocation.findMany({ select: { tagId: true } })).toEqual([{ tagId: axis.tags[0].id }])
   })
 })

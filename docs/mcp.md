@@ -137,7 +137,7 @@ Sur les objets où un assistant aide (une transaction à rapprocher, un brouillo
 | `list_fiscal_years` | Exercices d'une société |
 | `list_journals` | Journaux (AC, VE, BQ, OD, AN...) |
 | `search_accounts` | Recherche dans le plan comptable |
-| `get_trial_balance` | Balance générale entre deux dates, ou la seule part d'une étiquette analytique (`axisId` et `tagId`) |
+| `get_trial_balance` | Balance générale entre deux dates, ou la seule part d'une étiquette analytique (`axisId` et `tagId`, `tagId` `none` pour les lignes sans étiquette de l'axe) |
 | `get_balance_sheet` | Bilan d'un exercice |
 | `get_income_statement` | Compte de résultat d'un exercice |
 | `list_entries` | Écritures (avec leur identifiant), filtrables par date, journal, compte, statut |
@@ -177,8 +177,9 @@ Sur les objets où un assistant aide (une transaction à rapprocher, un brouillo
 | `simulate_tax_integration` | Impôt sur les sociétés de chaque société du groupe (tel que sa page le calcule), régime mère-fille entre elles, et simulation indicative d'intégration fiscale (CGI art. 223 A à 223 U) : conditions de chaque société, résultat d'ensemble et retraitements (quote-part de 1 % sur les dividendes du groupe, frais de gestion neutres, retraitements saisis en euros), déficits antérieurs, impôt du groupe face à la somme des impôts séparés, sources citées ; lecture seule, mêmes droits |
 | `list_budgets` | Budgets de la société, par exercice, de l'entreprise ou d'une étiquette analytique : nombre de lignes, charges, produits et résultat prévus ; droit `reports:read` |
 | `list_analytic_axes` | Axes analytiques et leurs étiquettes, avec leurs identifiants, l'archivage et le nombre de lignes de chaque étiquette ([analytique](analytique.md)) ; droit `entries:read` |
+| `list_lines_to_tag` | Lignes de charges et de produits de l'exercice selon leurs étiquettes sur un axe (par défaut celles qui n'en ont pas encore), filtrées par période, compte et texte, 50 par page, avec leur nombre et leur total ([analytique](analytique.md)) ; droit `entries:read` |
 | `get_entry_analytics` | Lignes d'une écriture avec leurs étiquettes par axe, part en euros et en pourcentage, lignes étiquetables (classes 6 et 7), modifiable ou non (exercice clôturé) et derniers changements ; droit `entries:read` |
-| `get_analytic_report` | Résultat par étiquette d'un axe sur un exercice ou une période : produits, charges, résultat, détail par compte, ligne « Sans étiquette », total égal au résultat du compte de résultat ; droit `reports:read` |
+| `get_analytic_report` | Résultat par étiquette d'un axe sur un exercice ou une période : produits, charges, résultat, détail par compte, ligne « Sans étiquette », total égal au résultat du compte de résultat ; `view` `monthly` (résultat par mois) ou `compare` (exercice précédent et variation), `crossAxisId` (matrice des résultats avec un second axe, totaux égaux aux résultats de chaque axe) ; droit `reports:read` |
 | `get_budget` | Budget d'un exercice (d'une étiquette avec `tagId`) avec chaque ligne (identifiant pour `update_budget_line`, montants par mois, éléments récurrents, prévu par mois) ; droit `reports:read` |
 | `get_auxiliary_balance` | Balance auxiliaire d'une période : par client et fournisseur, solde d'ouverture, débits, crédits, solde de clôture et part non lettrée ; droit `reports:read` |
 | `get_tiers_flows` | Flux d'un exercice avec les clients et les fournisseurs (diagramme de la page Tiers) : montant TTC facturé à chaque client et par chaque fournisseur, avoirs déduits, écritures validées seulement, hors règlements et à-nouveaux, total et part de chacun ; droit `reports:read` |
@@ -197,7 +198,7 @@ Sur les objets où un assistant aide (une transaction à rapprocher, un brouillo
 | `list_expenses_to_review` | Dépenses (`side: debit`) et recettes (`side: credit`) à vérifier du mode simple : transactions non rapprochées avec, pour une recette, la facture de vente qu'elle paie, sinon la catégorie proposée (règles, historique de la contrepartie, dictionnaire des payeurs français, mots du libellé, associés, clients, catégorie de la banque), la confiance, la raison et la question à trancher ([catégories simples](categories-simples.md)) ; droit `banking:read` |
 | `list_expense_claimants` | Bénéficiaires de notes de frais (identifiant, compte auxiliaire) que le rôle de l'utilisateur lui montre ; droit `entries:read` |
 | `get_entry` | Une écriture avec son journal, sa date, son numéro, son statut, sa pièce et chaque ligne (compte, libellé, débit, crédit, lettrage, compte auxiliaire) ; droit `entries:read` |
-| `get_ledger_report` | Grand livre (par compte, solde d'ouverture, lignes avec solde progressif, solde de clôture ; filtre par début de compte, ou par étiquette analytique avec `axisId` et `tagId`) ou journal (écritures par journal avec totaux) d'une période, 1 000 lignes au plus ; droit `reports:read` |
+| `get_ledger_report` | Grand livre (par compte, solde d'ouverture, lignes avec solde progressif, solde de clôture ; filtre par début de compte, ou par étiquette analytique avec `axisId` et `tagId`, `tagId` `none` pour les lignes sans étiquette de l'axe) ou journal (écritures par journal avec totaux) d'une période, 1 000 lignes au plus ; droit `reports:read` |
 | `list_fixed_assets` | Immobilisations avec comptes, valeurs, plan d'amortissement et totaux ; une immobilisation avec ses amortissements, l'état de ses dotations par exercice, les écritures auxquelles lier un amortissement ; droit `entries:read` |
 | `list_expense_category_rules` | Règles de mots-clés qui donnent la catégorie (et le compte) des lignes de notes de frais ; droit `entries:read` |
 | `get_company_settings` | Une section des paramètres de la société : fiche, établissements, membres, personnes, une personne (toutes ses données et ses liens, RGPD art. 15 et 20), associés, délai de paiement, options de TVA, mode simple, calendrier des échéances, numérotation des factures (format, prochains numéros, création dans Qonto), prévision de trésorerie (seuil, horizon, composantes), régimes fiscaux, adresses ; logos et photos remplacés par leur présence ; droit `settings:read` |
@@ -220,7 +221,7 @@ Ces outils préparent du travail qu'une personne vérifie dans Kledg. Ils passen
 
 | Outil | Rôle | Droit vérifié | Remplace l'existant | Idempotent |
 | --- | --- | --- | --- | --- |
-| `create_draft_entry` | Proposer une écriture équilibrée, créée en **brouillon** | `entries:create` | Non | Non |
+| `create_draft_entry` | Proposer une écriture équilibrée, créée en **brouillon** ; `analytics` sur une ligne de classe 6 ou 7 lui donne une étiquette ou une clé par axe ([analytique](analytique.md#étiquettes-données-avec-lécriture)) | `entries:create` (et `entries:update` avec `analytics`) | Non | Non |
 | `create_budget` | Créer le budget d'un exercice ouvert, de l'entreprise ou d'une étiquette analytique (`tagId`), vide ou par grands postes (409 s'il existe) | `budgets:manage` | Non | Oui |
 | `create_budget_line` | Ajouter une ligne de budget (début de compte de classe 6 ou 7 ; `tagId` pour le budget d'une étiquette), montants par mois et éléments récurrents | `budgets:manage` | Non | Non |
 | `update_budget_line` | Modifier une ligne : compte, libellé ; montants et éléments récurrents donnés remplacent ceux de la ligne | `budgets:manage` | Oui | Oui |
@@ -229,6 +230,8 @@ Ces outils préparent du travail qu'une personne vérifie dans Kledg. Ils passen
 | `manage_analytic_axes` | Renommer, archiver, rétablir ou supprimer un axe ou une étiquette (suppression refusée si une ligne l'utilise) | `ledger:manage` | Oui | Oui |
 | `manage_analytic_keys` | Créer, modifier, archiver, rétablir ou supprimer une clé de répartition d'un axe (« Loyer : 50 % Lyon, 50 % Paris », 100 % en tout ; suppression refusée si une règle l'utilise) | `ledger:manage` | Oui | Oui |
 | `set_entry_analytics` | Répartir les lignes de charges et de produits d'une écriture, brouillon ou validée, entre étiquettes (en pourcentage, en euros ou par une clé, `keyId`) ; les parts données remplacent celles de la ligne sur l'axe ; refusé une fois l'exercice clôturé | `entries:update` | Oui | Oui |
+| `tag_lines` | Donner une étiquette (100 %) ou une clé d'un axe à des lignes de plusieurs écritures en une fois (200 au plus), écriture par écriture : une écriture refusée est listée avec sa raison, les autres sont étiquetées | `entries:update` | Oui | Oui |
+| `apply_rule_analytics` | Donner les étiquettes d'une règle d'affectation aux écritures déjà créées depuis les opérations qu'elle reconnaît (exercices ouverts) : seulement les lignes de classe 6 et 7 sans étiquette sur un axe de la règle ; `dryRun` compte sans écrire ; 500 écritures au plus par appel | entries:update |
 | `set_document_analytics` | Lire ou remplacer les étiquettes d'une facture ou d'une note de frais (`kind`, une étiquette ou une clé par axe), données aux lignes de classes 6 et 7 de son écriture quand elle est comptabilisée ; sans `analytics`, lit seulement ; refusé une fois le document comptabilisé | `entries:read`, `entries:update` pour remplacer | Oui | Oui |
 | `classify_subscription` | Confirmer, ignorer, compter une charge récurrente comme abonnement, remettre à traiter | `banking:reconcile` | Oui | Oui |
 | `add_subscription_to_budget` | Ajouter un abonnement détecté à une ligne de charges comme élément récurrent et le confirmer | `budgets:manage` et `banking:reconcile` | Non | Oui |
@@ -279,7 +282,7 @@ L'assistant agit comme vous, dans la limite de votre rôle dans chaque société
 | --- | --- | --- | --- |
 | `validate_entries` | Valider des brouillons : numéro définitif dans la suite de l'exercice, dans l'ordre des dates (PCG art. 1031-3) | `entries:validate` | Oui |
 | `reverse_entry` | Contre-passer une écriture validée (date d'origine ou date choisie dans un exercice ouvert) | `entries:create, validate` | Oui |
-| `update_draft_entry` | Modifier un brouillon (journal, date, libellé, lignes) ; une écriture validée est refusée | `entries:update` | Non |
+| `update_draft_entry` | Modifier un brouillon (journal, date, libellé, lignes, avec `analytics` par ligne comme `create_draft_entry`) ; une écriture validée est refusée | `entries:update` | Non |
 | `delete_draft_entry` | Supprimer un brouillon ; une écriture validée est refusée | `entries:delete` | Oui |
 | `reconcile_transaction` | Rapprocher une transaction : écriture en brouillon créée avec la ligne de banque, ou écriture existante, ou pointage sans écriture ; 409 si déjà rapprochée. Le lien à une écriture existante et le pointage sans écriture sortent la transaction des listes à traiter sans rien à relire : approuvés comme `bulk_reconcile mark_reconciled` (KLEDG-R3-MCP-10) ; le brouillon créé avec des lignes reste immédiat | `banking:reconcile` | Lien ou pointage |
 | `unreconcile_transaction` | Annuler un rapprochement (supprime le brouillon qu'il a créé ; refusé si l'écriture est validée ou l'exercice clôturé) | `banking:reconcile` | Oui |
@@ -420,7 +423,7 @@ Ce que l'assistant peut faire de chaque fonctionnalité récente (L : lecture, `
 | Fonctionnalité | Lecture | Brouillons | Contrôle total | Kledg seulement |
 | --- | --- | --- | --- | --- |
 | Budgets ([budget](budget.md)) | `list_budgets`, `get_budget`, `get_budget_report` | `create_budget`, `create_budget_line`, `update_budget_line` | `delete_budget_items` | |
-| Comptabilité analytique ([analytique](analytique.md)) | `list_analytic_axes`, `get_entry_analytics`, `get_analytic_report`, `export_report` (`analytic_excel`) | `create_analytic_axis`, `create_analytic_tag`, `manage_analytic_axes`, `manage_analytic_keys`, `set_entry_analytics`, `set_document_analytics` | | |
+| Comptabilité analytique ([analytique](analytique.md)) | `list_analytic_axes`, `list_lines_to_tag`, `get_entry_analytics`, `get_analytic_report`, `export_report` (`analytic_excel`) | `create_analytic_axis`, `create_analytic_tag`, `manage_analytic_axes`, `manage_analytic_keys`, `set_entry_analytics`, `tag_lines`, `apply_rule_analytics`, `set_document_analytics` | | |
 | Abonnements détectés ([abonnements](abonnements.md)) | `list_detected_subscriptions` | `classify_subscription`, `add_subscription_to_budget` | `create_rule` (règle depuis un abonnement) | |
 | Frais de gestion ([frais de gestion](frais-de-gestion.md)) | `list_management_fee_conventions` (conventions, périodes facturées, filiales), `preview_management_fees` | | `manage_management_fee_convention` | Génération des factures (décision documentée ci-dessus) |
 | Notes de frais ([notes de frais](notes-de-frais.md)) | `list_expense_reports`, `get_expense_report`, `list_expense_claimants`, `list_expense_category_rules` | `create_draft_expense_report`, `update_draft_expense_report` | `manage_expense_report` (soumettre, renvoyer, valider, rouvrir, comptabiliser, rembourser, supprimer), `manage_expense_settings` (bénéficiaires et mots-clés) | |
@@ -545,11 +548,15 @@ Niveaux : L, lecture (`kledg:read`) ; B, brouillons (`kledg:write`) ; CT, con
 | `GET /api/banking/connections` | banking:read | `get_bank_sync_status` (L) |
 | `POST /api/banking/import-statement` | banking:reconcile | `import_statement` (CT) |
 | `GET /api/analytics/axes` | entries:read | `list_analytic_axes` (L) |
+| `GET /api/analytics/lines` | entries:read | `list_lines_to_tag` (L) |
+| `POST /api/analytics/lines/tag` | entries:update | `tag_lines` (B) |
+| `POST /api/transaction-rules/[id]/apply-analytics` | entries:update | `apply_rule_analytics` (B) |
 | `POST /api/analytics/axes` | ledger:manage | `create_analytic_axis` (B) |
 | `PATCH /api/analytics/axes/[id]` | ledger:manage | `manage_analytic_axes` (B) |
 | `DELETE /api/analytics/axes/[id]` | ledger:manage | `manage_analytic_axes` (B) |
 | `POST /api/analytics/axes/[id]/tags` | ledger:manage | `create_analytic_tag` (B) |
 | `POST /api/analytics/axes/[id]/keys` | ledger:manage | `manage_analytic_keys` (B) |
+| `POST /api/analytics/import` | entries:update | `set_entry_analytics` (B), `create_analytic_tag` (B) ; Import d'un fichier CSV : l'assistant donne les mêmes étiquettes écriture par écriture. |
 | `PATCH /api/analytics/keys/[id]` | ledger:manage | `manage_analytic_keys` (B) |
 | `DELETE /api/analytics/keys/[id]` | ledger:manage | `manage_analytic_keys` (B) |
 | `PATCH /api/analytics/tags/[id]` | ledger:manage | `manage_analytic_axes` (B) |
