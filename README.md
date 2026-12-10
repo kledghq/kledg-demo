@@ -17,6 +17,17 @@
   <a href="CONTRIBUTING.md">Contribuer</a>
 </p>
 
+<p align="center">
+  <sub>Kledg fait partie du programme open source de</sub><br />
+  <a href="https://neon.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/neon-logo-dark.svg" />
+      <img src="docs/assets/neon-logo-light.svg" height="28" alt="Neon" />
+    </picture>
+  </a><br />
+  <sub>La base PostgreSQL serverless que le déploiement en un clic provisionne par défaut.</sub>
+</p>
+
 ---
 
 > **kledg-demo** : ce dépôt est le fork de [kledghq/kledg](https://github.com/kledghq/kledg) qui sert https://demo.kledg.com. Il ne modifie que les points d'extension de Kledg (`lib/instance/policy.ts`, `components/instance/slots.tsx`, et le point `instanceSettingsLinks` de la barre latérale des paramètres, à reporter dans Kledg), `vercel.json` et `package.json`, et ajoute la démo dans ses propres fichiers (`lib/demo`, `app/api/demo`, `components/demo`). Chaque visiteur y a sa démo privée : un compte temporaire et sa propre copie des sociétés fictives, en tant que dirigeant (administrateur des sociétés), expert-comptable (rôle Comptable, chaque société avec son dirigeant fictif) ou administrateur (pages d'instance de la démo, sans droits d'administrateur réels), réinitialisable ou recréée avec un autre profil à tout moment et supprimée après 24 h d'inactivité. Il se synchronise chaque jour avec Kledg (`.github/workflows/sync-upstream.yml`, secret `UPSTREAM_SYNC_TOKEN`). Démos privées, profils, isolation, limites, variables et synchronisation : [docs/demo.md](docs/demo.md).
@@ -104,19 +115,6 @@ Une modification qui change ce que voit l'utilisateur met à jour le guide du si
 ## Avertissement
 
 Kledg est un outil d'aide à la tenue de comptabilité. Il ne remplace pas un expert-comptable : vérifiez vos états avant de les utiliser. Le logiciel est fourni sans garantie (voir la licence).
-
-## Base de données
-
-<p>
-  <a href="https://neon.com">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/neon-logo-dark.svg" />
-      <img src="docs/assets/neon-logo-light.svg" height="32" alt="Neon" />
-    </picture>
-  </a>
-</p>
-
-Kledg fait partie du programme open source de [Neon](https://neon.com), la base PostgreSQL serverless que le déploiement en un clic provisionne par défaut.
 
 ## Licence
 

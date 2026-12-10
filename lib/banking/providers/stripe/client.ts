@@ -26,6 +26,24 @@
  *   are the link (https://docs.stripe.com/changelog/basil/2025-03-31/add-support-for-multiple-partial-payments-on-invoices);
  *   taxes are line.taxes and invoice.total_taxes
  *   (https://docs.stripe.com/changelog/basil/2025-03-31/invoice-tax-configurations).
+ * - Payments without invoice (#190): GET /v1/charges/:id
+ *   (https://docs.stripe.com/api/charges/retrieve) for the payment intent
+ *   of a charge, then GET /v1/checkout/sessions?payment_intent=
+ *   (https://docs.stripe.com/api/checkout/sessions/list, "Only return the
+ *   Checkout Session for the PaymentIntent specified"), with
+ *   total_details.breakdown expanded: it is includable, not returned by
+ *   default (https://docs.stripe.com/api/checkout/sessions/object); each
+ *   breakdown.taxes[] item carries the full TaxRate (country, percentage,
+ *   tax_type), its amount and taxable_amount. Payment Links create
+ *   Checkout Sessions (Session.payment_link). A refund (re_...) names its
+ *   charge: GET /v1/refunds/:id (https://docs.stripe.com/api/refunds/retrieve).
+ * - Credit notes: GET /v1/credit_notes (https://docs.stripe.com/api/credit_notes/list,
+ *   filtered on created like the invoices) and GET /v1/credit_notes/:id/lines
+ *   when the embedded list is truncated
+ *   (https://docs.stripe.com/api/credit_notes/lines). A credit note line has
+ *   the invoice line's amount, discount_amounts and taxes
+ *   (https://docs.stripe.com/api/credit_notes/line_item); the credit note
+ *   names its invoice and the refunds that paid it back (refunds[].refund).
  *
  * Amounts are integers in the smallest unit of the currency (money.ts).
  * Errors: 401 is a key Stripe does not know, 403 a key that lacks a
@@ -52,6 +70,14 @@ export const STRIPE_KEY_PERMISSIONS_MESSAGE =
 /** A restricted key that cannot read the invoices or their payments. */
 export const STRIPE_INVOICES_PERMISSIONS_MESSAGE =
   "La clé Stripe n'a pas les droits pour lire les factures\u00a0: dans le Dashboard Stripe (Développeurs, Clés API), modifiez la clé restreinte et donnez-lui l'accès en lecture aux factures (Invoices), aux clients (Customers) et aux paiements (Charges et PaymentIntents) ainsi qu'aux taux de taxe (Tax Rates), puis réessayez. Ces droits restent en lecture seule."
+
+/** A restricted key that cannot read the Checkout Sessions (payments without invoice, #190). */
+export const STRIPE_CHECKOUT_PERMISSIONS_MESSAGE =
+  "La clé Stripe n'a pas les droits pour lire les sessions Checkout\u00a0: dans le Dashboard Stripe (Développeurs, Clés API), modifiez la clé restreinte et donnez-lui l'accès en lecture aux sessions Checkout (Checkout Sessions), aux paiements (Charges) et aux remboursements (Refunds), puis réessayez. Sans ce droit, les paiements sans facture restent passés par la règle «\u00a0Paiements reçus sur Stripe\u00a0»."
+
+/** A restricted key that cannot read the credit notes: the invoices are imported without them. */
+export const STRIPE_CREDIT_NOTES_PERMISSIONS_MESSAGE =
+  "Les avoirs Stripe n'ont pas été importés\u00a0: la clé Stripe n'a pas le droit de les lire. Dans le Dashboard Stripe (Développeurs, Clés API), donnez à la clé restreinte l'accès en lecture aux avoirs (Credit Notes), puis importez de nouveau."
 
 /**
  * API version of the invoice calls: the field names of the invoice schemas
@@ -159,6 +185,9 @@ const InvoiceSchema = z.looseObject({
   customer_tax_ids: z.array(z.looseObject({ type: z.string().nullish(), value: z.string().nullish() })).nullish(),
   total: z.number().int(),
   amount_paid: z.number().int().nullish(),
+  /** Customer balance before and after finalization; negative is a credit for the customer. */
+  starting_balance: z.number().int().nullish(),
+  ending_balance: z.number().int().nullish(),
   total_taxes: z.array(TaxSchema).nullish(),
   livemode: z.boolean().nullish(),
   lines: ListOf(InvoiceLineSchema).nullish(),
@@ -184,11 +213,83 @@ const ChargeSchema = z.looseObject({
   payment_intent: z.union([z.string(), z.looseObject({ id: z.string() })]).nullish(),
 })
 
+const CreditNoteLineSchema = z.looseObject({
+  id: z.string(),
+  amount: z.number().int(),
+  description: z.string().nullish(),
+  quantity: z.number().nullish(),
+  type: z.string().nullish(),
+  taxes: z.array(TaxSchema).nullish(),
+  discount_amounts: z.array(z.looseObject({ amount: z.number().int() })).nullish(),
+})
+
+const CreditNoteSchema = z.looseObject({
+  id: z.string(),
+  number: z.string().nullish(),
+  /** issued or void. */
+  status: z.string().nullish(),
+  currency: z.string(),
+  created: z.number().int(),
+  effective_at: z.number().int().nullish(),
+  invoice: z.union([z.string(), z.looseObject({ id: z.string() })]).nullish(),
+  total: z.number().int(),
+  refunds: z
+    .array(z.looseObject({ refund: z.union([z.string(), z.looseObject({ id: z.string() })]).nullish(), amount_refunded: z.number().int().nullish(), type: z.string().nullish() }))
+    .nullish(),
+  /** Refunded, credited to the customer balance or credited outside Stripe. */
+  post_payment_amount: z.number().int().nullish(),
+  out_of_band_amount: z.number().int().nullish(),
+  /** Set when part of the credit note went to the customer balance. */
+  customer_balance_transaction: z.union([z.string(), z.looseObject({ id: z.string() })]).nullish(),
+  lines: ListOf(CreditNoteLineSchema).nullish(),
+})
+
+const RefundSchema = z.looseObject({
+  id: z.string(),
+  amount: z.number().int(),
+  currency: z.string().nullish(),
+  status: z.string().nullish(),
+  charge: z.union([z.string(), z.looseObject({ id: z.string() })]).nullish(),
+  payment_intent: z.union([z.string(), z.looseObject({ id: z.string() })]).nullish(),
+})
+
+const CheckoutTaxSchema = z.looseObject({
+  amount: z.number().int(),
+  rate: TaxRateSchema,
+  taxability_reason: z.string().nullish(),
+  taxable_amount: z.number().int().nullish(),
+})
+
+const CheckoutSessionSchema = z.looseObject({
+  id: z.string(),
+  mode: z.string().nullish(),
+  payment_status: z.string().nullish(),
+  currency: z.string().nullish(),
+  amount_subtotal: z.number().int().nullish(),
+  amount_total: z.number().int().nullish(),
+  /** The invoice the session created, if any: imported with the Stripe invoices. */
+  invoice: z.union([z.string(), z.looseObject({ id: z.string() })]).nullish(),
+  payment_link: z.union([z.string(), z.looseObject({ id: z.string() })]).nullish(),
+  automatic_tax: z.looseObject({ enabled: z.boolean().nullish(), status: z.string().nullish() }).nullish(),
+  customer_details: z.looseObject({ address: AddressSchema.nullish() }).nullish(),
+  total_details: z
+    .looseObject({
+      amount_tax: z.number().int().nullish(),
+      amount_discount: z.number().int().nullish(),
+      breakdown: z.looseObject({ taxes: z.array(CheckoutTaxSchema).nullish() }).nullish(),
+    })
+    .nullish(),
+})
+
 export type StripeInvoice = z.infer<typeof InvoiceSchema>
 export type StripeInvoiceLine = z.infer<typeof InvoiceLineSchema>
 export type StripeInvoicePayment = z.infer<typeof InvoicePaymentSchema>
 export type StripeCharge = z.infer<typeof ChargeSchema>
 export type StripeTaxRate = z.infer<typeof TaxRateSchema>
+export type StripeCheckoutSession = z.infer<typeof CheckoutSessionSchema>
+export type StripeRefund = z.infer<typeof RefundSchema>
+export type StripeCreditNote = z.infer<typeof CreditNoteSchema>
+export type StripeCreditNoteLine = z.infer<typeof CreditNoteLineSchema>
 
 /** Id of a Stripe reference sent as an id or as an expanded object. */
 export function stripeIdOf(value: string | { id: string } | null | undefined): string | null {
@@ -208,6 +309,7 @@ interface GetOptions {
 }
 
 const INVOICE_CALLS: GetOptions = { onForbidden: STRIPE_INVOICES_PERMISSIONS_MESSAGE, version: STRIPE_INVOICES_API_VERSION }
+const CHECKOUT_CALLS: GetOptions = { onForbidden: STRIPE_CHECKOUT_PERMISSIONS_MESSAGE, version: STRIPE_INVOICES_API_VERSION }
 
 export type StripeBalance = z.infer<typeof BalanceSchema>
 export type StripeBalanceTransaction = z.infer<typeof BalanceTransactionSchema>
@@ -299,6 +401,21 @@ export class StripeClient {
     return this.listAll(`/invoices/${encodeURIComponent(invoiceId)}/lines`, 'invoice_lines', InvoiceLineSchema, new URLSearchParams(), INVOICE_CALLS)
   }
 
+  /** The credit notes, created since `since` when given (same filter as the invoices). */
+  listCreditNotes(since?: Date): Promise<StripeCreditNote[]> {
+    const params = new URLSearchParams()
+    if (since) params.set('created[gte]', String(Math.floor(since.getTime() / 1000)))
+    return this.listAll('/credit_notes', 'credit_notes', CreditNoteSchema, params, { ...INVOICE_CALLS, onForbidden: STRIPE_CREDIT_NOTES_PERMISSIONS_MESSAGE })
+  }
+
+  /** Every line of a credit note (its embedded list is truncated when has_more). */
+  listCreditNoteLines(creditNoteId: string): Promise<StripeCreditNoteLine[]> {
+    return this.listAll(`/credit_notes/${encodeURIComponent(creditNoteId)}/lines`, 'credit_note_lines', CreditNoteLineSchema, new URLSearchParams(), {
+      ...INVOICE_CALLS,
+      onForbidden: STRIPE_CREDIT_NOTES_PERMISSIONS_MESSAGE,
+    })
+  }
+
   /** The payments of an invoice (a Stripe invoice may be paid in several parts). */
   listInvoicePayments(invoiceId: string): Promise<StripeInvoicePayment[]> {
     return this.listAll('/invoice_payments', 'invoice_payments', InvoicePaymentSchema, new URLSearchParams({ invoice: invoiceId }), INVOICE_CALLS)
@@ -308,6 +425,27 @@ export class StripeClient {
   async getTaxRate(taxRateId: string): Promise<StripeTaxRate> {
     const body = await this.get(`/tax_rates/${encodeURIComponent(taxRateId)}`, new URLSearchParams(), 'tax_rate', INVOICE_CALLS)
     return parseProviderResponse<StripeTaxRate>('Stripe', 'tax_rate', TaxRateSchema, body)
+  }
+
+  /** A charge (ch_...), for its payment intent. */
+  async getCharge(chargeId: string): Promise<StripeCharge> {
+    const body = await this.get(`/charges/${encodeURIComponent(chargeId)}`, new URLSearchParams(), 'charge', CHECKOUT_CALLS)
+    return parseProviderResponse<StripeCharge>('Stripe', 'charge', ChargeSchema, body)
+  }
+
+  /** A refund (re_...), for the charge it refunds. */
+  async getRefund(refundId: string): Promise<StripeRefund> {
+    const body = await this.get(`/refunds/${encodeURIComponent(refundId)}`, new URLSearchParams(), 'refund', CHECKOUT_CALLS)
+    return parseProviderResponse<StripeRefund>('Stripe', 'refund', RefundSchema, body)
+  }
+
+  /** The Checkout Session of a payment intent, with its tax breakdown by rate; null for a payment made without Checkout. */
+  async checkoutSessionOfPaymentIntent(paymentIntentId: string): Promise<StripeCheckoutSession | null> {
+    const params = new URLSearchParams({ payment_intent: paymentIntentId, limit: '1' })
+    params.append('expand[]', 'data.total_details.breakdown')
+    const body = await this.get('/checkout/sessions', params, 'checkout_sessions', CHECKOUT_CALLS)
+    const { data } = parseProviderResponse<{ data: StripeCheckoutSession[] }>('Stripe', 'checkout_sessions', ListOf(CheckoutSessionSchema), body)
+    return data[0] ?? null
   }
 
   /** The charges a payment intent created (the ch_ ids the balance transactions point to). */

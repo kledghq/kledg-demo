@@ -616,6 +616,8 @@ model BankTransaction {
   status                String? // completed = vérifiée, pending = en attente, declined = refusée
   // Données spécifiques au provider (pour stocker des infos additionnelles)
   providerData          Json? // Ex: pour Qonto, peut contenir operation_type, etc.
+  /// Tax Stripe computed on a payment without invoice (Checkout, Payment Links, #190), read once from its Checkout Session (lib/invoices/stripe-tax-payments.service.ts): { session, country, rates } or { session: null } when Stripe computed none. Null: not read yet. Kept apart from providerData, which the sync rewrites.
+  stripeTax             Json?
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
@@ -2072,6 +2074,12 @@ model Invoice {
   sellerVatNumber      String?
   buyerSiren           String?
   buyerVatNumber       String?
+  /// Sale taxed in another EU member state through the one-stop shop (OSS, CGI art. 298 sexdecies G): that member state of consumption (ISO 3166-1 alpha-2, "DE"), its VAT rates on the lines; null for French VAT.
+  vatCountry           String?          @db.VarChar(2)
+  /// A credit note (381): the invoice it corrects, in the same company (EN 16931 BT-25, preceding invoice reference). Set by the Stripe import; lets the invoice be lettered with its credit note.
+  creditedInvoiceId    String?
+  /// Stripe customer balance (cents): on an invoice, the credit it used; on a credit note, what it credited to that balance. Lets them be lettered together.
+  customerBalanceCents Int              @default(0)
   totalExclTax         Decimal          @db.Decimal(15, 2)
   totalVat             Decimal          @db.Decimal(15, 2)
   totalInclTax         Decimal          @db.Decimal(15, 2)
@@ -2095,6 +2103,8 @@ model Invoice {
   tiers                 Tiers                 @relation(fields: [tiersId], references: [id], onDelete: Restrict)
   documentFile          ReceiptFile?          @relation(fields: [documentFileId], references: [id], onDelete: NoAction)
   entry                 AccountingEntry?      @relation("InvoiceEntry", fields: [entryId], references: [id], onDelete: SetNull)
+  creditedInvoice       Invoice?              @relation("CreditedInvoice", fields: [creditedInvoiceId], references: [id], onDelete: SetNull)
+  creditNotes           Invoice[]             @relation("CreditedInvoice")
   lines                 InvoiceLine[]
   analytics             InvoiceAnalytic[]
   vatBreakdown          InvoiceVatBreakdown[]
@@ -2106,6 +2116,7 @@ model Invoice {
   @@unique([id, companyId])
   @@unique([companyId, direction, tiersId, number])
   @@unique([companyId, source, externalId])
+  @@index([creditedInvoiceId])
   @@index([companyId, direction, issueDate])
   @@index([tiersId])
   @@index([documentFileId])

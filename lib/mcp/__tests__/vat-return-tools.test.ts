@@ -27,6 +27,10 @@ vi.mock('@/lib/vat-returns/load-vat-return.service', async (importOriginal) => (
   ...(await importOriginal<typeof import('@/lib/vat-returns/load-vat-return.service')>()),
   loadVatReturn: vi.fn(),
 }))
+vi.mock('@/lib/vat-returns/oss-return.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/vat-returns/oss-return.service')>()),
+  loadOssReturn: vi.fn(),
+}))
 vi.mock('@/lib/vat-returns/prepare-vat-settlement.service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/vat-returns/prepare-vat-settlement.service')>()),
   prepareVatSettlement: vi.fn(),
@@ -35,6 +39,7 @@ vi.mock('@/lib/vat-returns/prepare-vat-settlement.service', async (importOrigina
 import { registerKledgTools } from '@/lib/mcp/tools'
 import { loadVatReturn, type VatReturnView } from '@/lib/vat-returns/load-vat-return.service'
 import { prepareVatSettlement } from '@/lib/vat-returns/prepare-vat-settlement.service'
+import { loadOssReturn, type OssReturn } from '@/lib/vat-returns/oss-return.service'
 import { writeAuditLog } from '@/lib/audit'
 import type { ToolResult } from '@/lib/mcp/tool-result'
 
@@ -130,5 +135,30 @@ describe('prepare_vat_settlement', () => {
     vi.mocked(prepareVatSettlement).mockResolvedValue({ status: 'unchanged', reference: 'TVA-CA3-2026-09', entryId: 'e1', entryNumber: 'BR-12', lines: [], message: 'Déjà à jour.' })
     parse(await tools(true).get('prepare_vat_settlement')!({ companyId: 'c1', period: '2026-09' }))
     expect(writeAuditLog).not.toHaveBeenCalled()
+  })
+})
+
+describe('get_oss_return', () => {
+  it('checks reports:read and answers the rows of the quarter in euros, with the check against 44579', async () => {
+    vi.mocked(loadOssReturn).mockResolvedValue({
+      period: '2026-T3', year: 2026, quarter: 3, start: '2026-07-01', end: '2026-09-30', dueDate: '2026-10-31',
+      rows: [{ country: 'DE', rateBp: 1900, nature: 'SERVICES', baseCents: 100_000, vatCents: 19_000 }],
+      corrections: [{ country: 'DE', period: '2026-T2', baseCents: -10_000, vatCents: -1_900 }],
+      countries: [{ country: 'DE', baseCents: 100_000, vatCents: 19_000, correctionVatCents: -1_900, balanceVatCents: 17_100 }],
+      totalBaseCents: 100_000, totalVatCents: 19_000, totalCorrectionVatCents: -1_900, amountDueCents: 17_100, refundedCents: 0,
+      invoices: 1, payments: 0, waiting: [], ledgerVatCents: 17_100, hasOssSales: true,
+    } satisfies OssReturn)
+    const data = parse(await tools(false).get('get_oss_return')!({ companyId: 'c1', quarter: '2026-T3' }))
+    expect(guard.require).toHaveBeenCalledWith('c1', { reports: ['read'] })
+    expect(loadOssReturn).toHaveBeenCalledWith('c1', { quarter: '2026-T3' })
+    expect(data.rows).toEqual([{ country: 'DE', ratePercent: 19, nature: 'SERVICES', base: 1_000, vat: 190 }])
+    expect(data.corrections).toEqual([{ country: 'DE', periodCorrected: '2026-T2', base: -100, vat: -19 }])
+    expect(data).toMatchObject({ dueDate: '2026-10-31', totalVat: 190, totalCorrectionVat: -19, amountDue: 171, ledgerVat44579: 171, matchesLedger: true })
+  })
+
+  it('refuses a quarter that is not one', async () => {
+    const result = await tools(false).get('get_oss_return')!({ companyId: 'c1', quarter: '2026-09' })
+    expect(result.isError).toBe(true)
+    expect(result.content[0].text).toContain('Trimestre invalide')
   })
 })

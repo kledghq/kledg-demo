@@ -6,6 +6,9 @@
  * CA12 of a period from the validated entries, with the form line numbers,
  * the checks and what stays to fill by hand. Kledg prepares; the user
  * files the return on impots.gouv.fr.
+ *
+ * get_oss_return: the OSS return of a quarter (GET .../vat-returns/oss,
+ * oss-return.service.ts, #190), same right.
  */
 
 import type { McpServer } from '@modelcontextprotocol/server'
@@ -15,6 +18,7 @@ import { json, run } from '@/lib/mcp/tool-result'
 import { parseInput } from '@/lib/api/zod-fields'
 import { READ_ONLY, describeTool, kledgPageUrl } from '@/lib/mcp/tool-meta'
 import { loadVatReturn } from '@/lib/vat-returns/load-vat-return.service'
+import { loadOssReturn } from '@/lib/vat-returns/oss-return.service'
 import { PERIOD_KEY_PATTERN } from '@/lib/vat-returns/periods'
 import { VAT_RETURN_READ } from '@/lib/vat-returns/permissions'
 import { fromCents } from '@/lib/utils/money'
@@ -26,7 +30,62 @@ const InputSchema = z.object({
   period: z.string().regex(PERIOD_KEY_PATTERN, 'Période invalide : aaaa-mm, aaaa-Tn ou aaaa.').optional().describe('yyyy-mm, yyyy-Tn or yyyy; the return due next by default.'),
 })
 
+const OssInputSchema = z.object({
+  companyId: z.string().min(1, 'La société est requise').describe('Company id, from list_companies.'),
+  quarter: z.string().regex(/^\d{4}-T[1-4]$/, 'Trimestre invalide\u00a0: aaaa-Tn').optional().describe('yyyy-Tn; the last quarter ended by default.'),
+})
+
 export function registerVatReturnReadTools(server: McpServer, guard: CompanyGuard) {
+  server.registerTool(
+    'get_oss_return',
+    {
+      title: 'Déclaration OSS (guichet unique)',
+      description: describeTool({
+        summary:
+          'Prepares the OSS return (guichet unique, CGI art. 298 sexdecies G) of a calendar quarter: the sales taxed in another EU member state (distance sales of goods and services to consumers) from the validated sales invoices with that state\'s VAT and the Stripe payments without invoice booked with it (stripePayments), by member state, rate and goods or services, with the taxable amount and the VAT (supplies of the quarter, never negative: a credit note or refund of a supply of the same quarter comes off it); corrections of earlier quarters (a credit note or refund of a supply of an earlier quarter, per member state and quarter corrected, VAT amount, period null when the supply is unknown), to enter in the correction part of this return, never as negative supplies; totals per member state with the balance (supplies plus corrections), the amount due (positive balances) and the amount refunded by states whose balance is negative (never set off against the others); invoices of the quarter still waiting (not posted or draft entry); the net credit of account 44579 in the quarter to check against the total; the deadline (last day of the month after the quarter). That VAT is not on the CA3 or CA12 (see get_vat_return, lines E3 and E2). Kledg never files: the user files and pays on impots.gouv.fr.',
+        access: 'read',
+        permission: VAT_RETURN_READ,
+        amounts: 'euros',
+        units: 'Amounts in euros with cents, rates in percent. Dates as yyyy-mm-dd.',
+        never: 'files or submits a return, pays a tax, posts an entry or changes the books.',
+      }),
+      inputSchema: OssInputSchema,
+      annotations: READ_ONLY,
+    },
+    (raw: unknown) =>
+      run(async () => {
+        const args = parseInput(OssInputSchema, raw)
+        await guard.require(args.companyId, VAT_RETURN_READ)
+        const oss = await loadOssReturn(args.companyId, { quarter: args.quarter })
+        return json({
+          quarter: oss.period,
+          start: oss.start,
+          end: oss.end,
+          dueDate: oss.dueDate,
+          rows: oss.rows.map((r) => ({ country: r.country, ratePercent: r.rateBp / 100, nature: r.nature, base: fromCents(r.baseCents), vat: fromCents(r.vatCents) })),
+          corrections: oss.corrections.map((c) => ({ country: c.country, periodCorrected: c.period, base: fromCents(c.baseCents), vat: fromCents(c.vatCents) })),
+          countries: oss.countries.map((c) => ({
+            country: c.country,
+            base: fromCents(c.baseCents),
+            vat: fromCents(c.vatCents),
+            correctionVat: fromCents(c.correctionVatCents),
+            balanceVat: fromCents(c.balanceVatCents),
+          })),
+          totalBase: fromCents(oss.totalBaseCents),
+          totalVat: fromCents(oss.totalVatCents),
+          totalCorrectionVat: fromCents(oss.totalCorrectionVatCents),
+          amountDue: fromCents(oss.amountDueCents),
+          refundedByMemberStates: fromCents(oss.refundedCents),
+          invoices: oss.invoices,
+          stripePayments: oss.payments,
+          waiting: oss.waiting,
+          ledgerVat44579: fromCents(oss.ledgerVatCents),
+          matchesLedger: oss.ledgerVatCents === oss.totalVatCents + oss.totalCorrectionVatCents,
+          reviewUrl: kledgPageUrl(args.companyId, 'declarations-tva'),
+        })
+      }),
+  )
+
   server.registerTool(
     'get_vat_return',
     {
