@@ -19,13 +19,14 @@ import {
   defaultVatFilingDay,
   type DeadlineSettings,
   type VatCa3Frequency,
+  type VatFranchiseActivity,
   type PeriodAutoLockMode,
   PERIOD_AUTO_LOCK_MAX_DELAY,
 } from '@/lib/deadlines/settings'
 
-type BooleanSetting = 'vatSimplifiedAcomptes' | 'isAcomptes' | 'cfeAcompte' | 'cfeChanges' | 'das2' | 'cvae' | 'cvaeDue' | 'cvaeAcomptes' | 'accountsFiledOnline'
+type BooleanSetting = 'vatSimplifiedAcomptes' | 'isAcomptes' | 'cfe' | 'cfeAcompte' | 'cfeChanges' | 'das2' | 'cvae' | 'cvaeDue' | 'cvaeAcomptes' | 'accountsFiledOnline' | 'partnersAllLimitedCompanies'
 
-const SWITCHES: Array<{ key: BooleanSetting; label: string; hint: string }> = [
+const SWITCHES: Array<{ key: BooleanSetting; label: string; hint: string; forms?: string[] }> = [
   {
     key: 'isAcomptes',
     label: "Acomptes d'impôt sur les sociétés",
@@ -35,6 +36,11 @@ const SWITCHES: Array<{ key: BooleanSetting; label: string; hint: string }> = [
     key: 'vatSimplifiedAcomptes',
     label: 'Acomptes de TVA de juillet et décembre (réel simplifié)',
     hint: "Désactivez si la TVA de l'année précédente est inférieure à 1 000 €.",
+  },
+  {
+    key: 'cfe',
+    label: 'Cotisation foncière des entreprises (CFE)',
+    hint: "Désactivez si la société n'exerce pas d'activité professionnelle au sens de la CFE, par exemple une SCI qui loue des locaux nus à usage d'habitation, ou d'autres locaux nus pour moins de 100 000 € de recettes par an (CGI, art. 1447, I).",
   },
   {
     key: 'cfeAcompte',
@@ -56,6 +62,12 @@ const SWITCHES: Array<{ key: BooleanSetting; label: string; hint: string }> = [
     label: 'Dépôt des comptes au greffe en ligne',
     hint: "Le dépôt électronique laisse deux mois après l'approbation au lieu d'un.",
   },
+  {
+    key: 'partnersAllLimitedCompanies',
+    label: 'Tous les associés en nom sont des SARL ou des sociétés par actions',
+    hint: 'La société dépose alors ses comptes au greffe après leur approbation (Code de commerce, art. L232-21). Pour une SCS : tous les commandités.',
+    forms: ['SNC', 'SCS'],
+  },
 ]
 
 const AUTO_LOCK_MODES: Array<{ value: PeriodAutoLockMode; label: string }> = [
@@ -65,9 +77,14 @@ const AUTO_LOCK_MODES: Array<{ value: PeriodAutoLockMode; label: string }> = [
 ]
 
 const FREQUENCIES: Array<{ value: VatCa3Frequency; label: string }> = [
-  { value: 'auto', label: 'Selon le régime de TVA' },
-  { value: 'monthly', label: 'Mensuelle' },
-  { value: 'quarterly', label: 'Trimestrielle (TVA annuelle inférieure à 4 000 €)' },
+  { value: 'auto', label: 'Selon la loi (trimestrielle par défaut à partir de 2027)' },
+  { value: 'monthly', label: 'Mensuelle (option)' },
+  { value: 'quarterly', label: 'Trimestrielle (en 2026 : TVA annuelle inférieure à 4 000 €)' },
+]
+
+const FRANCHISE_ACTIVITIES: Array<{ value: VatFranchiseActivity; label: string }> = [
+  { value: 'general', label: 'Activité courante (85 000 € et 37 500 € pour les services)' },
+  { value: 'lawyer_author_performer', label: 'Avocat, auteur ou artiste-interprète (50 000 € et 35 000 €)' },
 ]
 
 const same = (a: DeadlineSettings, b: DeadlineSettings) => (Object.keys(a) as Array<keyof DeadlineSettings>).every((k) => a[k] === b[k])
@@ -201,7 +218,7 @@ export function DeadlineSettingsCard({ companyId, legalType, canEdit }: { compan
               <Field
                 label="Fréquence des déclarations CA3"
                 htmlFor="deadline-vat-frequency"
-                hint={"Au réel normal, mensuelle par défaut. Le régime simplifié est supprimé en 2027\u00a0: la TVA passe alors à la CA3 trimestrielle."}
+                hint="En 2026, mensuelle par défaut au réel normal, trimestrielle si la TVA annuelle est inférieure à 4 000 €. À partir de 2027, la déclaration CA3 est trimestrielle quand le chiffre d’affaires ne dépasse pas 1 000 000 € l’année précédente et 1 100 000 € l’année en cours, mensuelle au-delà. La déclaration mensuelle reste une option, pour quatre trimestres au moins, à exercer auprès du service des impôts (CGI, art. 287, 3 bis) : choisissez Mensuelle si la société l’a demandée."
               >
                 <Select value={draft.vatCa3Frequency} onValueChange={(value) => update('vatCa3Frequency', value as VatCa3Frequency)} disabled={!canEdit}>
                   <SelectTrigger id="deadline-vat-frequency" className="w-full">
@@ -211,6 +228,24 @@ export function DeadlineSettingsCard({ companyId, legalType, canEdit }: { compan
                     {FREQUENCIES.map((f) => (
                       <SelectItem key={f.value} value={f.value}>
                         {f.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field
+                label="Plafonds de la franchise en base"
+                htmlFor="deadline-vat-franchise"
+                hint="Pour une société en franchise en base : Kledg compare son chiffre d’affaires aux plafonds et signale le jour où la TVA devient due (CGI, art. 293 B ; CIBS, art. L233-9 et L233-10 à partir de 2027)."
+              >
+                <Select value={draft.vatFranchiseActivity} onValueChange={(value) => update('vatFranchiseActivity', value as VatFranchiseActivity)} disabled={!canEdit}>
+                  <SelectTrigger id="deadline-vat-franchise" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {FRANCHISE_ACTIVITIES.map((a) => (
+                      <SelectItem key={a.value} value={a.value}>
+                        {a.label}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -254,7 +289,7 @@ export function DeadlineSettingsCard({ companyId, legalType, canEdit }: { compan
               ) : null}
             </div>
             <ul className="divide-y">
-              {SWITCHES.map((s) => (
+              {SWITCHES.filter((s) => !s.forms || (legalType && s.forms.includes(legalType))).map((s) => (
                 <li key={s.key} className="flex items-start justify-between gap-4 py-3 first:pt-0 last:pb-0">
                   <div className="min-w-0 space-y-1">
                     <Label htmlFor={`deadline-${s.key}`}>{s.label}</Label>

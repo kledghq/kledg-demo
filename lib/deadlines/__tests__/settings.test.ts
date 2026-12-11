@@ -16,6 +16,7 @@ describe('deadline settings', () => {
       vatCa3Frequency: 'auto',
       vatSimplifiedAcomptes: true,
       isAcomptes: true,
+      cfe: true,
       cfeAcompte: false,
       das2: false,
       cvae: false,
@@ -23,8 +24,10 @@ describe('deadline settings', () => {
       cvaeAcomptes: false,
       cfeChanges: false,
       accountsFiledOnline: false,
+      partnersAllLimitedCompanies: false,
       periodAutoLock: 'off',
       periodAutoLockDelayDays: 20,
+      vatFranchiseActivity: 'general',
     })
   })
 
